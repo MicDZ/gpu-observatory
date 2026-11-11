@@ -42,7 +42,7 @@ def collect():
                 'command': p.get('command'), 'gpuMemory': number(p.get('gpu_memory_usage'))
             } for p in processes] if isinstance(processes, list) else [],
         })
-    return {'version': 1, 'agentVersion': '1.3.0', 'collectedAt': int(time.time() * 1000),
+    return {'version': 1, 'agentVersion': '1.4.0', 'collectedAt': int(time.time() * 1000),
             'hostname': socket.gethostname(), 'driverVersion': stats.get('driver_version'), 'gpus': gpus, 'error': None}
 
 
@@ -53,7 +53,7 @@ def sample():
                                 capture_output=True, timeout=12, text=True, check=True)
         return json.loads(result.stdout)
     except (subprocess.SubprocessError, ValueError, OSError):
-        return {'version': 1, 'agentVersion': '1.3.0', 'collectedAt': int(time.time() * 1000),
+        return {'version': 1, 'agentVersion': '1.4.0', 'collectedAt': int(time.time() * 1000),
                 'hostname': socket.gethostname(), 'gpus': [], 'error': 'GPU collection failed; check agent or driver'}
 
 
@@ -76,7 +76,7 @@ def main():
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
     opener = urllib.request.build_opener(NoRedirect())
-    from system_sampler import DiskUsageSampler, SystemSampler
+    from system_sampler import DiskUsageSampler, SystemSampler, network_snapshot
     system_sampler = None
     disk_usage = DiskUsageSampler(
         roots=config.get('diskUsageRoots'),
@@ -104,11 +104,17 @@ def main():
             # CPU/RAM failure must not suppress valid GPU metrics, or vice versa.
             payload['system'] = {'error': 'System collection failed (' + type(error).__name__ + ')'}
             system_sampler = None
+        try:
+            import psutil
+            payload['network'] = network_snapshot(psutil)
+        except Exception:
+            # Address discovery is a convenience; never let it block GPU or system metrics.
+            payload['network'] = None
         payload['hostId'] = config['hostId']
         payload['reportId'] = str(uuid.uuid4())
         request = urllib.request.Request(url, data=json.dumps(payload, allow_nan=False).encode(), method='POST', headers={
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + config['token'],
-            'X-Host-Id': config['hostId'], 'User-Agent': 'gpu-monitor-agent/1.3.0',
+            'X-Host-Id': config['hostId'], 'User-Agent': 'gpu-monitor-agent/1.4.0',
         })
         try:
             with opener.open(request, timeout=15) as response:

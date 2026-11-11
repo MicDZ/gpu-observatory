@@ -41,7 +41,7 @@ export function managementRoutes({accounts, actor, json, reply, originOK, invali
       const sample=snapshots.get(d.id);
       const status=!sample?'waiting':now()-sample.receivedAt>30000?'offline':sample.error?'error':'online';
       return {id:d.id,name:d.name,createdAt:d.createdAt,enrolled:!!d.tokenHash,receivedAt:sample?.receivedAt||null,
-        status,gpuCount:sample?.gpus?.length||0,
+        status,gpuCount:sample?.gpus?.length||0,network:sample?.network||null,
         recovery:(status==='offline'||status==='error')?recoveryCommand(origin,d.id):null};
     })});
     if(path==='/api/slurm-sources'&&req.method==='GET')return send(200,{serverTime:now(),sources:accounts.slurmSources(uid).map(s=>{

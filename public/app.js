@@ -73,6 +73,34 @@ if (document.body.dataset.page === 'login') {
     procCell.append(button); row.append(procCell);
     return open ? [row, detailsRow(h, g, detailId)] : [row];
   }
+  // Reachable addresses help reconnect over SSH after DHCP or network changes.
+  function copyText(value) {
+    if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(value);
+    const area = el('textarea'); area.value = value; area.style.position = 'fixed'; area.style.opacity = '0';
+    document.body.append(area); area.select();
+    try { document.execCommand('copy'); return Promise.resolve(); } catch (error) { return Promise.reject(error); } finally { area.remove(); }
+  }
+  function addressChips(h) {
+    const wrap = el('span', 'host-addresses'), list = Array.isArray(h.network) ? h.network : [];
+    const primary = list.filter(n => n.up !== false).flatMap(n => n.ipv4.map(ip => ({ name: n.name, ip })));
+    if (!primary.length) return wrap;
+    const details = list.map(n => [`${n.name}${n.up === false ? ' (down)' : ''}${n.speedMbps ? ` · ${n.speedMbps} Mb/s` : ''}`,
+      ...n.ipv4.map(ip => `  ${ip}`), ...n.ipv6.map(ip => `  ${ip}`), ...(n.mac ? [`  MAC ${n.mac}`] : [])].join('\n')).join('\n');
+    const shown = primary.slice(0, 2);
+    for (const a of shown) {
+      const chip = el('button', 'ip-chip'); chip.type = 'button';
+      chip.append(el('span', 'ip-iface', a.name), el('span', 'ip-value', a.ip));
+      chip.title = `${T('点击复制 IP')}\n\n${details}`;
+      chip.setAttribute('aria-label', T('复制 {host} 的 IP {ip}', { host: h.name, ip: a.ip }));
+      chip.addEventListener('click', event => {
+        event.stopPropagation();
+        copyText(a.ip).then(() => { chip.classList.add('copied'); chip.lastChild.textContent = T('已复制'); setTimeout(() => { chip.classList.remove('copied'); chip.lastChild.textContent = a.ip; }, 1200); }).catch(() => {});
+      });
+      wrap.append(chip);
+    }
+    if (primary.length > shown.length) { const more = el('span', 'ip-more', `+${primary.length - shown.length}`); more.title = details; wrap.append(more); }
+    return wrap;
+  }
   function render() {
     if (!snapshot) return;
     const focusId = document.activeElement?.id;
@@ -89,7 +117,7 @@ if (document.body.dataset.page === 'login') {
     $('account').textContent = snapshot.username;
     const fragment = document.createDocumentFragment(); let count = 0;
     for (const h of hosts) {
-      const matchesHost = `${h.name} ${h.hostname || ''}`.toLowerCase().includes(query);
+      const matchesHost = `${h.name} ${h.hostname || ''} ${(h.network || []).flatMap(n => n.ipv4).join(' ')}`.toLowerCase().includes(query);
       const matching = (h.gpus || []).filter(g => (!query || matchesHost || `${g.name} ${g.index} ${g.processes.map(p => `${p.username} ${p.pid} ${p.command}`).join(' ')}`.toLowerCase().includes(query)) && (!freeOnly || h.status === 'online' && isFree(g)));
       if ((freeOnly || query && !matchesHost) && !matching.length) continue;
       count++;
@@ -104,7 +132,7 @@ if (document.body.dataset.page === 'login') {
       const info = el('div', 'host-info');
       if (Math.abs(h.clockSkewSeconds || 0) > 120) { const warning = el('span', 'clock-warning', T("时钟偏差")); warning.title = T('主机时钟偏差约 {minutes} 分钟；在线状态按服务器接收时间判断。',{minutes:Math.round(Math.abs(h.clockSkewSeconds)/60)}); info.append(warning); }
       if (h.status === 'offline') info.append(el('span', 'clock-warning', T("历史快照")));
-      info.append(el('span', 'driver-info', h.driverVersion ? `Driver ${h.driverVersion}` : ''), Time.bindAge(el('span', 'report-age'), h.receivedAt));
+      info.append(addressChips(h), el('span', 'driver-info', h.driverVersion ? `Driver ${h.driverVersion}` : ''), Time.bindAge(el('span', 'report-age'), h.receivedAt));
       line.append(left, info); cell.append(line); row.append(cell); fragment.append(row);
       if (isCollapsed) continue;
       if (h.error || !matching.length) { const r = el('tr'), td = el('td', 'empty', h.error || (h.status === 'waiting' ? T("等待首次上报") : T("暂无 GPU 数据"))); td.colSpan = 7; r.append(td); fragment.append(r); }

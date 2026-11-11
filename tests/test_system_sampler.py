@@ -61,6 +61,25 @@ class SystemTests(unittest.TestCase):
         self.assertTrue(result['partial'])
         self.assertEqual(result['roots_scanned'],1)
 
+    def test_network_snapshot_lists_reachable_addresses_and_skips_virtual_interfaces(self):
+        import socket
+        A=lambda family,address:SimpleNamespace(family=family,address=address)
+        fake=SimpleNamespace(AF_LINK=17,
+            net_if_addrs=lambda:{
+                'lo':[A(socket.AF_INET,'127.0.0.1')],
+                'docker0':[A(socket.AF_INET,'172.17.0.1')],
+                'veth1':[A(socket.AF_INET6,'fe80::1')],
+                'enp1s0':[],
+                'tailscale0':[A(socket.AF_INET,'100.64.0.2')],
+                'eno1':[A(socket.AF_INET,'10.0.0.5'),A(socket.AF_INET6,'fe80::2%eno1'),A(socket.AF_INET6,'2001:db8::5'),A(17,'aa:bb:cc:dd:ee:ff')],
+                'wlan0':[A(socket.AF_INET,'192.168.1.9')]},
+            net_if_stats=lambda:{'eno1':SimpleNamespace(isup=True,speed=1000),'tailscale0':SimpleNamespace(isup=True,speed=0),'wlan0':SimpleNamespace(isup=False,speed=0)})
+        rows=sampler.network_snapshot(fake)
+        self.assertEqual([r['name'] for r in rows],['eno1','tailscale0','wlan0'])
+        self.assertEqual(rows[0],{'name':'eno1','up':True,'speedMbps':1000,'mac':'aa:bb:cc:dd:ee:ff','ipv4':['10.0.0.5'],'ipv6':['2001:db8::5']})
+        self.assertIsNone(rows[1]['speedMbps'])
+        self.assertFalse(rows[2]['up'])
+
     def test_available_not_free_determines_memory_pressure(self):
         vm=SimpleNamespace(total=1000,available=700,free=100,cached=500,buffers=100,shared=10)
         swap=SimpleNamespace(total=0,used=0,percent=0)

@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import pwd
+import socket
 import subprocess
 import threading
 import time
@@ -79,6 +80,48 @@ def disk_snapshot(psutil):
         })
     rows.sort(key=lambda row: (row['mountpoint'] != '/', row['mountpoint']))
     return rows
+
+
+NETWORK_SKIP_PREFIXES = ('lo', 'docker', 'br-', 'veth', 'virbr', 'vnet', 'cni', 'flannel', 'cali',
+                         'vxlan', 'tunl', 'kube', 'lxc', 'lxdbr', 'podman', 'dummy', 'sit', 'ip6tnl')
+
+
+def network_snapshot(psutil, max_interfaces=32, max_addresses=16):
+    """Interface names and addresses so users can reconnect after DHCP or network changes."""
+    try:
+        addresses = psutil.net_if_addrs()
+    except (OSError, AttributeError):
+        return []
+    try:
+        stats = psutil.net_if_stats()
+    except (OSError, AttributeError):
+        stats = {}
+    rows = []
+    for name, entries in addresses.items():
+        if not name or name.startswith(NETWORK_SKIP_PREFIXES):
+            continue
+        ipv4, ipv6, mac = [], [], None
+        for entry in entries:
+            address = (entry.address or '').split('%', 1)[0]
+            if entry.family == socket.AF_INET:
+                if address and not address.startswith('127.') and address not in ipv4:
+                    ipv4.append(address)
+            elif entry.family == socket.AF_INET6:
+                lower = address.lower()
+                # Link-local addresses need an interface scope and are not useful for SSH from elsewhere.
+                if address and lower != '::1' and not lower.startswith('fe80:') and address not in ipv6:
+                    ipv6.append(address)
+            elif getattr(psutil, 'AF_LINK', None) == entry.family and address and address != '00:00:00:00:00:00':
+                mac = address
+        if not ipv4 and not ipv6:
+            continue
+        stat = stats.get(name)
+        speed = getattr(stat, 'speed', None) if stat else None
+        rows.append({'name': name[:64], 'up': bool(stat.isup) if stat else None,
+                     'speedMbps': speed if isinstance(speed, int) and speed > 0 else None,
+                     'mac': mac, 'ipv4': ipv4[:max_addresses], 'ipv6': ipv6[:max_addresses]})
+    rows.sort(key=lambda row: (row['up'] is False, not row['ipv4'], row['name']))
+    return rows[:max_interfaces]
 
 
 DEFAULT_DISK_USAGE_ROOTS = ('/mnt/ssd', '/mnt/data_*', '/mnt/nas/*')

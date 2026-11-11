@@ -24,3 +24,17 @@ test('system/GPU errors remain independent and old agents remain compatible',()=
   assert.equal(normalizeSnapshot({...body,system:undefined}).system,null);
   const old=system();delete old.disks;delete old.diskError;delete old.diskUsers;delete old.diskUsersAt;delete old.diskUsersPartial;delete old.diskUsersScanning;delete old.diskUsersError;delete old.diskUsersRoots;const oldNormalized=normalizeSystem(old);assert.deepEqual(oldNormalized.disks,[]);assert.deepEqual(oldNormalized.diskUsers,[]);
 });
+
+test('network addresses are validated, deduplicated and optional for older reporters',async()=>{
+  const { normalizeNetwork } = await import('../system-schema.mjs');
+  assert.equal(normalizeNetwork(undefined),null);
+  const rows=normalizeNetwork([
+    {name:'eno1',up:true,speedMbps:1000,mac:'AA:BB:CC:DD:EE:FF',ipv4:['10.0.0.5','10.0.0.5','not-an-ip','::1'],ipv6:['2001:db8::5','10.0.0.5'],extra:'drop'},
+    {name:'eno1',ipv4:['10.0.0.6']},{name:'wlan0',ipv4:[]},{name:'x'.repeat(65),ipv4:['10.0.0.7']},null,
+    {name:'tailscale0',up:'yes',mac:'<script>',ipv4:['100.64.0.2']}]);
+  assert.deepEqual(rows,[{name:'eno1',up:true,speedMbps:1000,mac:'aa:bb:cc:dd:ee:ff',ipv4:['10.0.0.5'],ipv6:['2001:db8::5']},
+    {name:'tailscale0',up:null,speedMbps:null,mac:null,ipv4:['100.64.0.2'],ipv6:[]}]);
+  const packet={version:1,hostId:'h',reportId:randomUUID(),collectedAt:Date.now(),hostname:'alpha',gpus:[],network:[{name:'eno1',ipv4:['10.0.0.5']}]};
+  assert.deepEqual(normalizeSnapshot(packet).network[0].ipv4,['10.0.0.5']);
+  assert.equal(normalizeSnapshot({...packet,network:'bad'}).network,null);
+});

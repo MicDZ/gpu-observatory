@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from '
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeSlurm } from './slurm/schema.mjs';
-import { normalizeSystem } from './system-schema.mjs';
+import { normalizeNetwork, normalizeSystem } from './system-schema.mjs';
 import { createAccounts, checkPassword, safeUser } from './accounts.mjs';
 import { managementRoutes, gpuModelNames } from './management.mjs';
 import { HistoryStore } from './history.mjs';
@@ -37,7 +37,7 @@ export function normalizeSnapshot(body) {
     };
   });
   return { reportId: body.reportId, collectedAt: body.collectedAt, hostname: text(body.hostname), driverVersion: text(body.driverVersion),
-    agentVersion: text(body.agentVersion, 32), error: text(body.error, 240), gpus, system: normalizeSystem(body.system) };
+    agentVersion: text(body.agentVersion, 32), error: text(body.error, 240), gpus, system: normalizeSystem(body.system), network: normalizeNetwork(body.network) };
 }
 
 export function createMonitor(config, options = {}) {

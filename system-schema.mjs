@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 const value = (v, max = 1e15) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : null;
 const text = (v, max = 200) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g,'').slice(0,max) : null;
 const count = (v, max = 1e7) => Number.isInteger(v) ? value(v,max) : null;
@@ -66,4 +67,22 @@ export function normalizeSystem(s) {
     diskUsersError:text(s.diskUsersError),diskUsersRoots,
     processCount:count(s.processCount),restrictedProcesses:count(s.restrictedProcesses),
     topCpuProcesses:processes(s.topCpuProcesses),topMemoryProcesses:processes(s.topMemoryProcesses),error:null};
+}
+
+// Lenient by design: a malformed interface is dropped rather than rejecting GPU telemetry.
+export function normalizeNetwork(list) {
+  if (!Array.isArray(list)) return null;
+  const seen = new Set(), rows = [];
+  for (const n of list.slice(0, 32)) {
+    if (!n || typeof n.name !== 'string' || !n.name || n.name.length > 64 || seen.has(n.name)) continue;
+    const addresses = (items, family) => Array.isArray(items) ?
+      [...new Set(items.slice(0, 16).filter(a => typeof a === 'string' && a.length <= 64 && isIP(a) === family))] : [];
+    const ipv4 = addresses(n.ipv4, 4), ipv6 = addresses(n.ipv6, 6);
+    if (!ipv4.length && !ipv6.length) continue;
+    seen.add(n.name);
+    rows.push({ name: text(n.name, 64), up: typeof n.up === 'boolean' ? n.up : null,
+      speedMbps: count(n.speedMbps, 1e7) || null,
+      mac: typeof n.mac === 'string' && /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(n.mac) ? n.mac.toLowerCase() : null, ipv4, ipv6 });
+  }
+  return rows;
 }

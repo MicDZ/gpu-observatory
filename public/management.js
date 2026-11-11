@@ -25,7 +25,14 @@
       actions.append(button(d.enrolled?'重新生成安装链接':'生成安装链接',()=>openAction({title:'生成安装链接',description:'新链接会替换旧链接。重新安装成功后，旧上报凭据才会失效。',boot:true,run:async()=>showInstall(d.name,await api('/api/devices/'+encodeURIComponent(d.id)+'/install','POST',{boot:$('action-boot').checked}))})),
         button('重命名',()=>openAction({title:'重命名',label:'设备名称',value:d.name,run:async value=>api('/api/devices/'+encodeURIComponent(d.id),'PATCH',{name:value})})),
         button('移除设备',()=>openAction({title:'移除设备',description:'移除后会撤销上报凭据并删除中心快照。远端进程需要自行停止。',run:async()=>api('/api/devices/'+encodeURIComponent(d.id),'DELETE')}),'small-button danger'));
-      card.append(head,meta,actions);root.append(card);
+      const addresses=node('div','device-addresses');
+      for(const n of Array.isArray(d.network)?d.network:[]){
+        const row=node('div','device-address'+(n.up===false?' down':''));
+        row.append(node('span','device-iface',n.name));
+        for(const ip of [...n.ipv4,...n.ipv6]){const code=node('code','',ip);code.title=T('点击复制 IP');code.addEventListener('click',()=>navigator.clipboard?.writeText(ip).then(()=>{code.textContent=T('已复制');setTimeout(()=>code.textContent=ip,1200);}).catch(()=>{}));row.append(code);}
+        addresses.append(row);
+      }
+      card.append(head,meta);if(addresses.childElementCount)card.append(addresses);card.append(actions);root.append(card);
     }
     $('device-list').replaceChildren(root);
   }
