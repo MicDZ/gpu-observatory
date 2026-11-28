@@ -41,3 +41,6 @@ tmp/
 # macOS app build output
 macos/.build/
 macos/build/
+
+# Static GitHub Pages build output
+dist-pages/

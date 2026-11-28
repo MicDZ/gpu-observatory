@@ -4,7 +4,7 @@
 
 **Know who is using your GPUs — across every machine, in one compact dashboard.**
 
-[简体中文](README.zh-CN.md) · [Agent deployment guide](docs/DEPLOYMENT_FOR_AGENTS.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Live Demo](https://micdz.github.io/gpu-observatory/) · [简体中文](README.zh-CN.md) · [Agent deployment guide](docs/DEPLOYMENT_FOR_AGENTS.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
 
 GPU Observatory is a self-hosted, push-based monitor for NVIDIA GPU fleets, CPU/RAM usage and optional Slurm queues. Lightweight reporters send metrics to one authenticated central server. Expand a row to see **the user, PID, process and memory usage** behind a busy GPU.
 
@@ -22,6 +22,7 @@ Administrators create user accounts and can view a limited device inventory (own
 
 ## What it does
 
+- **Customizable card-based overview:** multi-column waterfall/masonry card layout built for wide screens (auto / 2-column / 3-column / single-column list). Click **Customize overview** to pin and reorder **GPU hosts**, **Custom sources**, **Slurm queues** and **Training jobs** on the home page, toggle individual sources, and drag-and-drop host cards with live drop previews and smooth animations.
 - **History & rankings:** private SQLite storage, daily utilization/VRAM trends, date/device filters, GPU usage and process-user occupancy rankings. [Storage and methodology](docs/HISTORY.md).
 - **GPU:** usage, VRAM, temperature, power, users and processes; search, idle-only filtering and expandable rows.
 - **CPU:** total/per-core usage, load averages and top readable processes by user and PID.
@@ -92,9 +93,11 @@ flowchart LR
 
 Cloudflare describes Quick Tunnels as development/testing services without an uptime SLA. They have a 200 concurrent-request limit and no SSE; this dashboard uses polling. [Official Quick Tunnel documentation](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/)
 
-## Try the UI locally
+## Try the UI (online or locally)
 
-No GPU, credentials, Python dependencies or Cloudflare account are needed for this preview. With Node.js 22.16+:
+**Online live demo (no install needed):** open **[https://micdz.github.io/gpu-observatory/](https://micdz.github.io/gpu-observatory/)**. It runs an in-browser virtual backend with live-ticking synthetic telemetry so you can try the card-based overview, overview customization, drag-and-drop reordering, Slurm, custom sources, training jobs and history directly in your browser.
+
+Or run the local synthetic preview with Node.js 22.16+ (no GPU, credentials or Python dependencies needed):
 
 ```sh
 npx gpu-observatory demo

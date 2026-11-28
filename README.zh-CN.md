@@ -4,7 +4,7 @@
 
 **在一个紧凑的面板里，查看多台主机的显卡由哪个用户、哪个进程占用。**
 
-[English](README.md) · [给 Agent 的部署文档](docs/DEPLOYMENT_FOR_AGENTS.md) · [安全说明](SECURITY.md) · [MIT 许可](LICENSE)
+[在线演示](https://micdz.github.io/gpu-observatory/) · [English](README.md) · [给 Agent 的部署文档](docs/DEPLOYMENT_FOR_AGENTS.md) · [安全说明](SECURITY.md) · [MIT 许可](LICENSE)
 
 这是一个自托管、主动上报的 NVIDIA GPU 监控面板，同时支持 CPU、系统内存以及可选的 Slurm 队列。各台主机向中心服务器推送数据，登录后统一查看。
 
@@ -22,6 +22,7 @@
 
 ## 功能
 
+- **可自定义卡片化首页（Overview）**：针对宽屏优化的多列瀑布流卡片布局（支持自动多列 / 2 列 / 3 列 / 单列列表）。点击右上角「自定义概览」可自由勾选并排序 **GPU 主机**、**自定义接口**、**Slurm 队列** 和 **训练任务** 模块，支持按单个数据源细粒度开关，以及带浮起预览与平滑动画的主机卡片拖拽排序。
 - 历史分析：SQLite 保存历史汇总，查看每日利用率、显存趋势、GPU 用量与进程用户占卡排行；支持日期和设备筛选。[存储与统计口径](docs/HISTORY.md)
 - GPU 利用率、显存、温度、功耗；展开查看用户名、PID、进程名与占用显存。
 - CPU 独立标签页：总利用率、各核心热力图、负载、进程占用和用户。
@@ -79,9 +80,11 @@ GPU Observatory 介于单机终端工具和完整的监控体系之间，面向�
 
 **长期使用：推荐自己的域名和具名隧道。** 地址固定，上报端、书签和已安装的桌面应用都更方便；需要 Cloudflare 账号与已配置的域名，也可使用已有的 HTTPS 反向代理。
 
-## 先试试虚拟面板
+## 先试试虚拟面板（在线或本地）
 
-不需要 GPU、账号或 Python 依赖，只要 Node.js 22.16+：
+**在线交互演示（无需安装）**：直接打开 **[https://micdz.github.io/gpu-observatory/](https://micdz.github.io/gpu-observatory/)**。页面内置纯前端虚拟后端并实时模拟数据波动，可直接体验卡片化首页、自定义概览模块、卡片拖拽排序、Slurm 队列、自定义接口、训练任务与历史分析。
+
+也可以在本地启动虚拟演示（不需要 GPU、账号或 Python 依赖，只要 Node.js 22.16+）：
 
 ```sh
 npx gpu-observatory demo
