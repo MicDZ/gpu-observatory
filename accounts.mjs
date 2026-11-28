@@ -19,11 +19,19 @@ export async function checkPassword(password, user) {
 export function createAccounts(config, file, now = Date.now) {
   let state = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {
     version:1, users:[{id:'legacy-admin', username:config.username, passwordSalt:config.passwordSalt,
-      passwordHash:config.passwordHash, role:'admin', disabled:false, createdAt:now()}], devices:[], slurmSources:[], tickets:[]
+      passwordHash:config.passwordHash, role:'admin', disabled:false, createdAt:now()}], devices:[], slurmSources:[], tickets:[], sessions:[]
   };
   if (!Array.isArray(state.slurmSources)) state.slurmSources = [];
+  if (!Array.isArray(state.sessions)) state.sessions = [];
+  if (!Array.isArray(state.jobTokens)) state.jobTokens = [];
+  if (!Array.isArray(state.customSources)) state.customSources = [];
   if (state.version !== 1 || !Array.isArray(state.users) || !Array.isArray(state.devices) || !Array.isArray(state.tickets) ||
-      !Array.isArray(state.slurmSources) || state.slurmSources.some(s => !s.id || !s.ownerId || typeof s.name !== 'string' || typeof s.collectorUser !== 'string') ||
+      !Array.isArray(state.slurmSources) || !Array.isArray(state.sessions) ||
+      state.jobTokens.some(t => !t.id || typeof t.ownerId !== 'string' || (t.scope!==undefined && !['jobs','read'].includes(t.scope)) || !/^[a-f0-9]{64}$/.test(t.tokenHash || '')) ||
+      state.slurmSources.some(s => !s.id || !s.ownerId || typeof s.name !== 'string' || typeof s.collectorUser !== 'string') ||
+      state.customSources.some(s => !s.id || typeof s.ownerId !== 'string' || typeof s.name !== 'string' || !/^[a-f0-9]{64}$/.test(s.tokenHash || '')) ||
+      state.sessions.some(s => !/^[a-f0-9]{64}$/.test(s.hash || '') || typeof s.userId !== 'string' ||
+        !Number.isSafeInteger(s.createdAt) || !Number.isSafeInteger(s.expiresAt)) ||
       !state.users.some(u => u.role === 'admin' && !u.disabled) || state.users.some(u =>
         !u.id || !u.username || !['admin','user'].includes(u.role) || !/^[a-f0-9]{128}$/.test(u.passwordHash) || !/^[a-f0-9]{32,}$/.test(u.passwordSalt))) throw Error('Invalid accounts state');
   const persist = next => {
@@ -62,15 +70,93 @@ export function createAccounts(config, file, now = Date.now) {
     if (!s || s.ownerId !== uid) throw fail(404,'Slurm 节点不存在'); return s;
   };
   const editSlurm = (next, s) => { next.slurmSources = next.slurmSources.filter(x => x.id !== s.id); next.slurmSources.push(s); };
+  const ownCustom = (uid, sourceId) => {
+    requireUser(uid); const s = state.customSources.find(x => x.id === sourceId);
+    if (!s || s.ownerId !== uid) throw fail(404,'自定义接口不存在'); return s;
+  };
+  const customName = name => {
+    if (typeof name!=='string' || !name.trim() || name.length>80 || /[\u0000-\u001f\u007f]/.test(name)) throw fail(400,'接口名称需要为 1–80 个字符');
+    return name.trim();
+  };
+  const customToken = () => { const token='gct_'+randomBytes(32).toString('base64url'); return {token,tokenHash:hash(token),prefix:token.slice(0,10)}; };
   const editDevice = (next, d) => {
     next.devices = next.devices.filter(x => x.id !== d.id); next.devices.push(d);
   };
   return {
     user, requireUser, device, allDevices, slurmSource, allSlurm,
     slurmSources: uid => allSlurm().filter(s => s.ownerId === uid),
+    customSource: sourceId => state.customSources.find(s => s.id === sourceId),
+    customSources: uid => state.customSources.filter(s => s.ownerId === uid),
+    // Returns the custom source for a valid, enabled owner's push token, otherwise null.
+    customByToken(token) {
+      if (typeof token!=='string' || !token.startsWith('gct_') || token.length>100) return null;
+      const h=Buffer.from(hash(token));
+      const s=state.customSources.find(s=>timingSafeEqual(Buffer.from(s.tokenHash),h));
+      return s&&user(s.ownerId)?s:null;
+    },
+    addCustom(uid, name) {
+      requireUser(uid); const clean=customName(name);
+      if (state.customSources.filter(s=>s.ownerId===uid).length>=50) throw fail(400,'自定义接口数量已达上限');
+      const {token,tokenHash,prefix}=customToken();
+      const entry={id:id('custom-'),name:clean,ownerId:uid,tokenHash,prefix,createdAt:now()};
+      const next=structuredClone(state);next.customSources.push(entry);persist(next);
+      return {id:entry.id,name:entry.name,prefix,createdAt:entry.createdAt,token};
+    },
+    renameCustom(uid, sourceId, name) {
+      const s=ownCustom(uid,sourceId),clean=customName(name),next=structuredClone(state);
+      next.customSources=next.customSources.map(x=>x.id===s.id?{...x,name:clean}:x);persist(next);
+    },
+    rotateCustom(uid, sourceId) {
+      const s=ownCustom(uid,sourceId),{token,tokenHash,prefix}=customToken(),next=structuredClone(state);
+      next.customSources=next.customSources.map(x=>x.id===s.id?{...x,tokenHash,prefix}:x);persist(next);
+      return {id:s.id,name:s.name,prefix,createdAt:s.createdAt,token};
+    },
+    deleteCustom(uid, sourceId) {
+      const s=ownCustom(uid,sourceId),next=structuredClone(state);
+      next.customSources=next.customSources.filter(x=>x.id!==s.id);persist(next);
+    },
     byName: name => state.users.find(u => u.username === name),
     users: () => state.users.map(safeUser),
     devices: uid => allDevices().filter(d => d.ownerId === uid),
+    createSession(uid, ttlMs) {
+      requireUser(uid);
+      if (!Number.isSafeInteger(ttlMs) || ttlMs < 60000) throw fail(400, '会话有效期无效');
+      const token = randomBytes(32).toString('base64url'), createdAt = now();
+      const next = structuredClone(state);
+      next.sessions = next.sessions.filter(s => s.expiresAt > createdAt);
+      if (next.sessions.length >= 1000) next.sessions.splice(0, next.sessions.length - 999);
+      next.sessions.push({hash:hash(token), userId:uid, createdAt, expiresAt:createdAt + ttlMs});
+      persist(next);
+      return token;
+    },
+    sessionUser(token) {
+      if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+      const key = hash(token), at = now(), found = state.sessions.find(s => s.hash === key);
+      if (!found) return null;
+      if (found.expiresAt <= at || !user(found.userId)) {
+        const next = structuredClone(state);
+        next.sessions = next.sessions.filter(s => s.hash !== key);
+        persist(next);
+        return null;
+      }
+      return user(found.userId);
+    },
+    deleteSession(token) {
+      if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
+      const key = hash(token), next = structuredClone(state);
+      next.sessions = next.sessions.filter(s => s.hash !== key);
+      if (next.sessions.length !== state.sessions.length) persist(next);
+    },
+    deleteSessions(uid) {
+      const next = structuredClone(state);
+      next.sessions = next.sessions.filter(s => s.userId !== uid);
+      if (next.sessions.length !== state.sessions.length) persist(next);
+    },
+    pruneSessions() {
+      const at = now(), next = structuredClone(state);
+      next.sessions = next.sessions.filter(s => s.expiresAt > at);
+      if (next.sessions.length !== state.sessions.length) persist(next);
+    },
     addUser(actor, username, fields, role='user') {
       requireUser(actor,true);
       if (typeof username !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(username)) throw fail(400,'用户名格式不正确');
@@ -91,14 +177,53 @@ export function createAccounts(config, file, now = Date.now) {
       }
       if (patch.fields) Object.assign(u,patch.fields);
       if (!next.users.some(u=>u.role==='admin'&&!u.disabled)) throw fail(400,'至少保留一个管理员');
-      next.tickets=next.tickets.filter(t=>t.ownerId!==uid);persist(next);return safeUser(u);
+      next.tickets=next.tickets.filter(t=>t.ownerId!==uid);
+      next.sessions=next.sessions.filter(s=>s.userId!==uid);
+      persist(next);return safeUser(u);
     },
     changePassword(uid, previousHash, fields) {
       const u=requireUser(uid);
       if (u.passwordHash!==previousHash) throw fail(409,'账号已更新，请重新登录');
       const next=structuredClone(state);Object.assign(next.users.find(u=>u.id===uid),fields);
-      next.tickets=next.tickets.filter(t=>t.ownerId!==uid);persist(next);
+      next.tickets=next.tickets.filter(t=>t.ownerId!==uid);
+      next.sessions=next.sessions.filter(s=>s.userId!==uid);
+      next.jobTokens=next.jobTokens.filter(t=>!(t.ownerId===uid&&t.scope==='read'));
+      persist(next);
     },
+    // Account API tokens, shown once and stored only as SHA-256. Scope "jobs" (gjt_…) lets agents
+    // write the training-job ledger; scope "read" (gvt_…) is issued to signed-in desktop apps and is read-only.
+    jobTokens: uid => state.jobTokens.filter(t => t.ownerId === uid).map(({id,name,createdAt,prefix,scope}) => ({id,name,createdAt,prefix,scope:scope||'jobs'})),
+    addJobToken(uid, name, scope='jobs') {
+      requireUser(uid);
+      if (typeof name!=='string' || !name.trim() || name.length>80 || /[\u0000-\u001f\u007f]/.test(name)) throw fail(400,'密钥名称需要为 1–80 个字符');
+      if (!['jobs','read'].includes(scope)) throw fail(400,'Invalid scope');
+      const next=structuredClone(state);
+      const mine=next.jobTokens.filter(t=>t.ownerId===uid&&(t.scope||'jobs')===scope);
+      if (mine.length>=20) {
+        // Re-signing in an app replaces its oldest read token; agent tokens are never removed implicitly.
+        if (scope!=='read') throw fail(400,'密钥数量已达上限');
+        const oldest=mine.reduce((a,b)=>a.createdAt<=b.createdAt?a:b);next.jobTokens=next.jobTokens.filter(t=>t!==oldest);
+      }
+      const token=(scope==='read'?'gvt_':'gjt_')+randomBytes(32).toString('base64url');
+      const t={id:id(scope==='read'?'vt-':'jt-'),name:name.trim(),ownerId:uid,tokenHash:hash(token),prefix:token.slice(0,10),createdAt:now(),scope};
+      next.jobTokens.push(t);persist(next);
+      return {id:t.id,name:t.name,createdAt:t.createdAt,prefix:t.prefix,scope,token};
+    },
+    deleteJobToken(uid, tokenId) {
+      requireUser(uid);
+      if (!state.jobTokens.some(t=>t.id===tokenId&&t.ownerId===uid)) throw fail(404,'密钥不存在');
+      const next=structuredClone(state);next.jobTokens=next.jobTokens.filter(t=>t.id!==tokenId);persist(next);
+    },
+    // Returns {user, token} for a valid token of the requested scope, otherwise null.
+    apiToken(token, scope) {
+      const prefix=scope==='read'?'gvt_':'gjt_';
+      if (typeof token!=='string' || !token.startsWith(prefix) || token.length>100) return null;
+      const h=Buffer.from(hash(token));
+      const t=state.jobTokens.find(t=>(t.scope||'jobs')===scope&&timingSafeEqual(Buffer.from(t.tokenHash),h));
+      const u=t?user(t.ownerId):null;
+      return u&&!u.disabled?{user:u,id:t.id}:null;
+    },
+    jobTokenUser(token) { return this.apiToken(token,'jobs')?.user||null; },
     addDevice(uid, name) {
       requireUser(uid);
       if (typeof name!=='string' || !name.trim() || name.length>80 || /[\u0000-\u001f\u007f]/.test(name)) throw fail(400,'设备名称需要为 1–80 个字符');

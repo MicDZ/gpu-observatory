@@ -82,3 +82,43 @@ test('authentication, host isolation, schema validation, stale data and restart 
   assert.equal(restored.hosts[0].system.diskUsers[0].bytes, 750);
   assert.equal(restored.hosts[0].gpus[0].processes[0].pid, 1234);
 });
+
+test('persistent sessions survive restarts and use a 30-day cookie', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gpu-monitor-session-'));
+  const servers = [];
+  t.after(() => {
+    for (const server of servers) if (server.listening) server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let clock = Date.now();
+  const salt = 'b'.repeat(48), password = 'session-test-password-only';
+  const config = { username: 'admin', passwordSalt: salt, passwordHash: scryptSync(password, salt, 64).toString('hex'),
+    secureCookies: true, publicOrigin: 'https://sessions.example.test', stateFile: join(dir, 'state.json'),
+    accountsFile: join(dir, 'accounts.json'), hosts: [] };
+  async function boot() {
+    const server = createMonitor(config, { now: () => clock });
+    servers.push(server);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return { server, base: 'http://127.0.0.1:' + server.address().port };
+  }
+  let running = await boot();
+  const login = await fetch(running.base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: config.publicOrigin },
+    body: JSON.stringify({ username: 'admin', password }),
+  });
+  assert.equal(login.status, 200);
+  const setCookie = login.headers.get('set-cookie');
+  assert.match(setCookie, /Max-Age=2592000/);
+  const Cookie = setCookie.split(';')[0], token = Cookie.split('=')[1];
+  const stored = JSON.parse(readFileSync(config.accountsFile, 'utf8'));
+  assert.equal(stored.sessions.length, 1);
+  assert.equal(stored.sessions[0].hash.length, 64);
+  assert.ok(!readFileSync(config.accountsFile, 'utf8').includes(token));
+  await new Promise(resolve => running.server.close(resolve));
+  running = await boot();
+  assert.equal((await fetch(running.base + '/api/snapshot', { headers: { Cookie } })).status, 200);
+  clock += 31 * 24 * 3600000;
+  assert.equal((await fetch(running.base + '/api/snapshot', { headers: { Cookie } })).status, 401);
+});

@@ -32,6 +32,45 @@ Administrators create user accounts and can view a limited device inventory (own
 - **Push architecture:** reporters need only outbound HTTPS. Five-second GPU/CPU/RAM/disk reports; Slurm polling is at least 60 seconds. No inbound SSH polling by the hub.
 - **Private by default:** password login, source-bound reporter tokens, strict origin checks, rate limits and loopback-only hub binding. User-space PM2 deployment requires no sudo.
 
+## Training job ledger
+
+Agents can record every training run with the bundled `gpu-jobs` skill: name, project, launch script, start time, GPU hours, peak RAM/VRAM, exit status, plus queued future runs. The **Training jobs** view lists them, and each GPU's details show the job running on it. See [Training job ledger](docs/TRAINING_JOBS.md).
+
+## Custom sources
+
+Anything without a reporter (a cluster portal with no SSH, a backup job, a budget) can still appear on the dashboard. Create a **custom source** under **My devices** to get a push token, then have any script `POST` summary metrics and tables to `/api/custom/ingest`; they show up on the **Custom sources** tab, scoped to your account. See [Custom sources](docs/CUSTOM_SOURCES.md).
+
+## macOS menu bar app
+
+`macos/` contains a native menu bar client (macOS 14+, SwiftUI, no dependencies). The menu bar shows one tiny column per GPU, grouped by host: filled height is utilization, a hollow outline means occupied but idle, a low dot means free. Next to it is a single number (free GPUs by default; average utilization, total power or running jobs are options), and an orange dot appears when a host just went offline, a training job is lost or a GPU runs hot. Click it for the fleet summary, per-GPU rows with the training job on each GPU, process lists and the training job ledger. Drag a host header (or right-click it) to reorder hosts; Settings has the same list. It can notify you when a training job ends.
+
+```bash
+macos/scripts/build-app.sh --install     # builds and copies "GPU Observatory.app" to ~/Applications
+```
+
+Sign in with your dashboard username and password. The app exchanges them once for a read-only token (`gvt_…`) kept in the Keychain; it cannot change anything, and it is listed and revocable under **My devices → Training job API tokens**. Changing your password revokes these tokens.
+
+## How it compares
+
+GPU Observatory sits between single-host terminal tools and a full metrics stack. It is built for labs and small teams sharing GPU servers or a Slurm cluster, where the usual question is "which GPU is free, and who is using the rest?"
+
+| | GPU Observatory | nvitop / gpustat | gpustat-web | DCGM Exporter + Prometheus + Grafana |
+| --- | --- | --- | --- | --- |
+| Multiple hosts in one view | ✅ | ❌ One host per terminal | ✅ | ✅ |
+| Collection model | Hosts push over outbound HTTPS | Local only | Hub polls hosts over SSH | Prometheus scrapes exporters (inbound port per host) |
+| Username per GPU process | ✅ With PID, name and VRAM | ✅ | ✅ | ❌ Not by default |
+| History | ✅ SQLite: 30 days per-minute, 365 days daily, user rankings | ❌ Live only | ❌ Live only | ✅ Flexible, depends on retention |
+| CPU / RAM / disk | ✅ Per-core, per-process RSS, per-user disk usage | Partial (nvitop shows host CPU/RAM) | ❌ | ✅ With node_exporter |
+| Slurm | ✅ Built in, read-only: queue, reasons, FairShare, GPU hours | ❌ | ❌ | Separate exporter and dashboards |
+| Needs root / sudo on GPU hosts | ❌ User-space PM2 | ❌ | ❌ (needs SSH access instead) | Usually installed as system services |
+| Accounts | ✅ Per-user devices, admin role | — | ❌ | ✅ Grafana users |
+| Adding a host | One-time install link (15 min, single use) | `pip install` | Edit SSH host list | Deploy exporter and edit scrape config |
+| Mobile | ✅ Responsive UI, installable PWA | ❌ | Basic web page | Grafana web UI |
+| Alerting | ❌ | ❌ | ❌ | ✅ Alertmanager |
+| Platforms | Linux + NVIDIA reporters | NVIDIA | NVIDIA | NVIDIA |
+
+Pick nvitop or gpustat for a quick look at a single machine. Pick a Prometheus/Grafana stack for alerting, large fleets or long-term custom queries. Pick GPU Observatory when you need per-user GPU visibility across a few hosts, cannot install root services, or want Slurm and GPU usage on one page.
+
 ## You need a central server
 
 A small VPS, home server, Mac or always-on workstation can serve as the hub; **it does not need a GPU**. It must stay online and be reachable over HTTPS by every reporter. Install Node.js 22.16+ on the hub. Reporters currently target Linux NVIDIA machines with Python 3.10+, NVML and user-space Node/PM2.
@@ -55,15 +94,28 @@ Cloudflare describes Quick Tunnels as development/testing services without an up
 
 ## Try the UI locally
 
-No GPU, credentials, Python dependencies or Cloudflare account are needed for this preview:
+No GPU, credentials, Python dependencies or Cloudflare account are needed for this preview. With Node.js 22.16+:
 
 ```sh
-git clone <this-repository-url> gpu-observatory
-cd gpu-observatory
-npm run demo
+npx gpu-observatory demo
 ```
 
+From a checkout, `npm run demo` does the same.
+
 Open **http://127.0.0.1:8790**. The demo serves only invented fixtures, binds to loopback and never reads system metrics or production configuration. It is a preview, not the production server.
+
+## Quick start
+
+Install the hub on the central server (Node.js 22.16+; no sudo, no GPU needed):
+
+```sh
+npm install -g gpu-observatory
+gpu-observatory setup --quick-tunnel      # or --origin https://monitor.example.com, or --tunnel-config FILE
+```
+
+`setup` creates the private configuration, installs an isolated user-space PM2, starts the hub and, with `--quick-tunnel`, picks up the random HTTPS address automatically. It prints where to read the first login; credentials are never printed. Then sign in, open **My devices → Add device** and run the one-time install command on each Linux GPU server.
+
+Day-to-day: `gpu-observatory status | logs | restart | stop | url`. Upgrade with `npm install -g gpu-observatory@latest && gpu-observatory restart`; the hub state in `~/.local/share/gpu-observatory-hub` is kept. Run `gpu-observatory --help` for all commands.
 
 ## Deploy with an agent
 
@@ -76,16 +128,16 @@ Once the hub is running, users can enroll devices from **My devices** without SS
 For an already configured stable HTTPS ingress, the central setup is:
 
 ```sh
-export HUB_STATE="$HOME/.local/share/gpu-observatory-hub"
-node scripts/manage.mjs init --state "$HUB_STATE" --origin https://monitor.example.com --username admin
-python3 deploy/setup-hub.py --state "$HUB_STATE"
-node scripts/manage.mjs add-host gpu-01 --state "$HUB_STATE"
-"$HUB_STATE/pm2.sh" restart gpu-dashboard
+gpu-observatory setup --origin https://monitor.example.com --username admin
+gpu-observatory add-host gpu-01
+gpu-observatory restart
 ```
+
+From a checkout, `node bin/cli.mjs` is equivalent; the older `node scripts/manage.mjs …` and `python3 deploy/setup-hub.py` commands still work.
 
 Read the generated login credential file privately. Transfer only that host's enrollment file to its reporter. The full runbook covers the remote installation; enrolling alone does not install a reporter.
 
-**Quick Tunnel restart:** use `manage.mjs set-origin`, restart the hub, redistribute the updated enrollment files and restart reporters. This command preserves credentials but cannot update remote machines automatically. See [the URL-change procedure](docs/DEPLOYMENT_FOR_AGENTS.md#7-when-a-quick-tunnel-url-changes).
+**Quick Tunnel restart:** use `gpu-observatory set-origin --origin <new URL>`, restart the hub, redistribute the updated enrollment files and restart reporters. This command preserves credentials but cannot update remote machines automatically. See [the URL-change procedure](docs/DEPLOYMENT_FOR_AGENTS.md#7-when-a-quick-tunnel-url-changes).
 
 ## More views
 

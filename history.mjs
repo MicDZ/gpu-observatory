@@ -129,9 +129,11 @@ export class HistoryStore {
     }catch(error){this.db.exec('ROLLBACK');throw error;}
   }
   query(ownerId,options={},at=this.now()){
-    const range=historyRange(options,at,this.dailyDays),hostId=options.hostId||'';
-    const filter='g.owner_id=? AND (?=\'\' OR g.host_id=?) AND m.bucket>=? AND m.bucket<?';
-    const params=[ownerId,hostId,hostId,range.from,range.to+DAY];
+    const range=historyRange(options,at,this.dailyDays);
+    // hostIds narrows every aggregate to the chosen devices; empty means all of the owner's devices.
+    const hostIds=[...new Set([...(options.hostIds||[]),...(options.hostId?[options.hostId]:[])].map(String))].slice(0,200);
+    const filter=`g.owner_id=? AND ${hostIds.length?`g.host_id IN (${hostIds.map(()=>'?').join(',')})`:'1=1'} AND m.bucket>=? AND m.bucket<?`;
+    const params=[ownerId,...hostIds,range.from,range.to+DAY];
     const daily=this.db.prepare(`SELECT m.bucket,${metrics.map(k=>`SUM(m.${k}) AS ${k}`).join(',')},MAX(m.peak_util) AS peakUtilization,MAX(m.peak_memory_mib)/1024 AS peakMemoryGiB FROM gpu_day m JOIN history_gpu g ON g.id=m.gpu_id WHERE ${filter} GROUP BY m.bucket ORDER BY m.bucket`).all(...params);
     const byDay=new Map(daily.map(r=>[r.bucket,r]));const series=[];
     for(let day=range.from;day<=range.to;day+=DAY){const row=byDay.get(day);series.push({date:dayKey(day),...(row?{...gpuMetrics(row),peakUtilization:row.peakUtilization,peakMemoryGiB:row.peakMemoryGiB}:{observedGpuHours:0,utilizationHours:0,busyGpuHours:0,avgUtilization:null,avgMemoryGiB:null,memoryPercent:null,utilizationObservedHours:0,processObservedHours:0,peakUtilization:null,peakMemoryGiB:null})});}

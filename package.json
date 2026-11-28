@@ -1,17 +1,61 @@
 {
   "name": "gpu-observatory",
   "version": "2.1.0",
-  "private": true,
-  "description": "A private push-based GPU, CPU, memory and Slurm dashboard.",
+  "description": "Self-hosted, push-based dashboard showing which user and process is using every NVIDIA GPU across your hosts, plus CPU, memory, disk and Slurm.",
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "gpu-observatory": "bin/cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "server.mjs",
+    "accounts.mjs",
+    "history.mjs",
+    "jobs.mjs",
+    "skill.mjs",
+    "skills/",
+    "management.mjs",
+    "system-schema.mjs",
+    "agent.py",
+    "system_sampler.py",
+    "requirements.txt",
+    "public/",
+    "deploy/*.py",
+    "slurm/",
+    "scripts/",
+    "demo/",
+    "README.zh-CN.md",
+    "SECURITY.md",
+    "!**/__pycache__/**",
+    "!**/*.pyc"
+  ],
   "scripts": {
     "start": "node server.mjs",
     "demo": "node demo/server.mjs",
     "test": "node --test tests/*.test.mjs",
-    "build:icons": "node deploy/build-icons.mjs"
+    "build:icons": "node deploy/build-icons.mjs",
+    "prepublishOnly": "npm test"
   },
   "engines": {
     "node": ">=22.16.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MicDZ/gpu-observatory.git"
+  },
+  "homepage": "https://github.com/MicDZ/gpu-observatory#readme",
+  "bugs": "https://github.com/MicDZ/gpu-observatory/issues",
+  "keywords": [
+    "gpu",
+    "nvidia",
+    "nvidia-smi",
+    "gpu-monitoring",
+    "monitoring",
+    "dashboard",
+    "slurm",
+    "hpc",
+    "cluster",
+    "self-hosted"
+  ]
 }

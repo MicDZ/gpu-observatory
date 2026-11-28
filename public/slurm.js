@@ -168,7 +168,7 @@
     try {
       const response=await fetch('/api/slurm',{signal:AbortSignal.timeout(12000)});
       if(response.status===401){location.replace('/');return;}
-      if(!response.ok)throw new Error();data=await response.json();Time.sync(data.serverTime);render();$('slurm-fetch-error').hidden=true;
+      if(!response.ok)throw new Error();data=await response.json();Time.sync(data.serverTime);window.monitorSlurmData=data;document.dispatchEvent(new CustomEvent('slurm-data',{detail:data}));render();$('slurm-fetch-error').hidden=true;
     }catch{$('slurm-fetch-error').hidden=false;window.I18n.bind($('slurm-fetch-error'),'队列缓存读取失败，正在重试；已有数据可能过期。');}
     finally{inFlight=false;}
   }

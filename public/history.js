@@ -4,7 +4,20 @@
   const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
   const fmt=(n,d=2)=>Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionDigits:d}):'—';
   const percent=n=>Number.isFinite(n)?fmt(n,1)+'%':'—';
-  let data=null,generation=0,controller=null,refreshTimer=null;
+  let data=null,generation=0,controller=null,refreshTimer=null,pendingLoad=null;
+  // Devices included in every aggregate. Empty means all devices. Remembered per browser.
+  const hostsKey='history-hosts';
+  let chosen=new Set((()=>{try{const v=JSON.parse(localStorage.getItem(hostsKey));return Array.isArray(v)?v.map(String):[];}catch{return [];}})());
+  const saveChosen=()=>{try{localStorage.setItem(hostsKey,JSON.stringify([...chosen]));}catch{}};
+  function renderHosts(){
+    const box=$('history-hosts'),hosts=data?.hosts||[];
+    for(const id of [...chosen])if(!hosts.some(h=>h.id===id))chosen.delete(id);
+    const chip=(label,pressed,onClick)=>{const b=make('button','host-chip',label);b.type='button';b.setAttribute('aria-pressed',String(pressed));b.addEventListener('click',onClick);return b;};
+    box.replaceChildren(chip(T('全部设备'),!chosen.size,()=>{if(!chosen.size)return;chosen.clear();changed();}),
+      ...hosts.map(h=>chip(h.name,chosen.has(h.id),()=>{chosen.has(h.id)?chosen.delete(h.id):chosen.add(h.id);if(chosen.size===hosts.length)chosen.clear();changed();})));
+    box.hidden=hosts.length<2;
+  }
+  function changed(){saveChosen();renderHosts();clearTimeout(pendingLoad);pendingLoad=setTimeout(load,250);}
   const metric=(label,value)=>{const card=make('div');card.append(make('span','',T(label)),make('strong','',value));return card;};
   function notice(key){$('history-error').hidden=!key;if(key)window.I18n.bind($('history-error'),key);}
   function plot(target,key,label,color){
@@ -43,28 +56,28 @@
     for(const day of [...data.days].reverse()){const row=make('tr');row.append(make('td','',day.date),make('td','history-number',percent(day.avgUtilization)),make('td','history-number',percent(day.memoryPercent)),make('td','history-number',day.utilizationObservedHours>0?fmt(day.utilizationHours):'—'),make('td','history-number',day.observedGpuHours?fmt(day.observedGpuHours):'—'));dailyRows.append(row);}
     $('history-day-rows').replaceChildren(dailyRows);
     window.I18n.bind($('history-retention'),'分钟汇总保留 {minute} 天，每日汇总保留 {daily} 天。图表和排行只包含自己的设备；排行榜最多展示 100 项。',{minute:data.retention.minuteDays,daily:data.retention.dailyDays});
-    const selected=$('history-host').value,options=document.createDocumentFragment();
-    const all=make('option','',T('全部设备'));all.value='';options.append(all);
-    for(const host of data.hosts){const option=make('option','',host.name);option.value=host.id;options.append(option);}
-    $('history-host').replaceChildren(options);$('history-host').value=selected;
+    renderHosts();
     for(const id of ['history-from','history-to']){$(id).min=data.range.earliest;$(id).max=new Date().toISOString().slice(0,10);}
     if($('history-period').value!=='custom'){$('history-from').value=data.range.from;$('history-to').value=data.range.to;}
   }
   async function load(){
     const requestId=++generation;controller?.abort();controller=new AbortController();$('history-refresh').disabled=true;
-    const query=new URLSearchParams({hostId:$('history-host').value});
+    const query=new URLSearchParams();if(chosen.size)query.set('hostIds',[...chosen].join(','));
     if($('history-period').value==='custom'){query.set('from',$('history-from').value);query.set('to',$('history-to').value);}else query.set('days',$('history-period').value);
     try{
       const response=await fetch('/api/history?'+query,{cache:'no-store',signal:controller.signal});
       if(response.status===401){location.replace('/');return;}
-      const result=await response.json();if(!response.ok)throw Error(result.error||'历史数据加载失败');
+      const result=await response.json();
+      // A remembered device that was removed: fall back to all devices.
+      if(response.status===404&&chosen.size){chosen.clear();saveChosen();if(requestId===generation)setTimeout(load);return;}
+      if(!response.ok)throw Error(result.error||'历史数据加载失败');
       if(requestId!==generation)return;data=result;render();
     }catch(error){if(error.name!=='AbortError'&&requestId===generation){data=null;notice(error.message==='Failed to fetch'?'历史数据加载失败':error.message);$('history-content').hidden=true;$('history-empty').hidden=true;}}
     finally{if(requestId===generation)$('history-refresh').disabled=false;}
   }
   $('history-filters').addEventListener('submit',event=>{event.preventDefault();load();});
   $('history-period').addEventListener('change',()=>{const custom=$('history-period').value==='custom';$('history-from-label').hidden=!custom;$('history-to-label').hidden=!custom;$('history-from').required=custom;$('history-to').required=custom;if(!custom)load();});
-  $('history-host').addEventListener('change',load);$('history-refresh').addEventListener('click',load);
+  $('history-refresh').addEventListener('click',load);
   function activate(){clearInterval(refreshTimer);if(window.monitorActiveView==='history'){load();refreshTimer=setInterval(load,60000);}}
   document.addEventListener('monitor-view',activate);document.addEventListener('ui-language',render);
   let resizeFrame;new ResizeObserver(()=>{cancelAnimationFrame(resizeFrame);resizeFrame=requestAnimationFrame(()=>{if(data?.enabled&&!$('history-panel').hidden){plot('history-util-chart','avgUtilization','每日平均 GPU 利用率','#8ee3b4');plot('history-memory-chart','memoryPercent','每日显存占用率','#8bb8ff');}});}).observe($('history-util-chart'));

@@ -1,5 +1,7 @@
 # Deployment runbook for agents
 
+> The hub can also be installed from npm: `npm install -g gpu-observatory`, then `gpu-observatory setup [--quick-tunnel | --tunnel-config FILE | --origin URL]`. `gpu-observatory <init|add-host|add-slurm|set-origin|reset-password>` accepts the same options as `scripts/manage.mjs`, and `deploy/setup-hub.py` remains as a compatibility wrapper for the commands below.
+
 This runbook is designed to be followed by a coding or operations agent. All example names are fictional. Do not paste private infrastructure details into public issues or commits. Commands assume a POSIX shell, a Linux or macOS hub and Linux NVIDIA reporters. No sudo is required by these scripts.
 
 ## 1. Establish the topology

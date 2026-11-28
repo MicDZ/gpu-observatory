@@ -211,6 +211,8 @@ test('history is session-only and owner-scoped; source tokens and admin inventor
  let r=await(await request('/api/history?days=7&ownerId=legacy-admin','GET',null,a)).json();assert.equal(r.devices[0].hostId,d.id);assert.equal(r.users[0].username,'sample-user');assert.equal(r.summary.avgUtilization,70);
  assert.equal((await(await request('/api/history','GET',null,admin)).json()).devices.length,0);
  assert.equal((await request('/api/history?hostId='+d.id,'GET',null,admin)).status,404);
+ assert.equal((await request('/api/history?hostIds='+d.id,'GET',null,admin)).status,404,'another account\'s device cannot be chosen');
+ assert.equal((await(await request('/api/history?days=7&hostIds='+d.id,'GET',null,a)).json()).summary.avgUtilization,70);
  assert.equal((await request('/api/history?days=9999','GET',null,a)).status,400);
  await request('/api/devices/'+d.id,'DELETE',null,a);
  r=await(await request('/api/history','GET',null,a)).json();assert.equal(r.devices.length,0);assert.equal(r.users.length,0);

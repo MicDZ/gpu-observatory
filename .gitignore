@@ -37,3 +37,7 @@ tmp/
 *.sqlite-*
 *.db
 *.db-*
+
+# macOS app build output
+macos/.build/
+macos/build/

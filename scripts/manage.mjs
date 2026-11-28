@@ -73,6 +73,7 @@ try{
     const password=randomBytes(24).toString('base64url'),salt=randomBytes(24).toString('hex');
     user.passwordSalt=salt;user.passwordHash=scryptSync(password,salt,64).toString('hex');
     accounts.tickets=accounts.tickets.filter(t=>t.ownerId!==user.id);
+    if(Array.isArray(accounts.sessions))accounts.sessions=accounts.sessions.filter(s=>s.userId!==user.id);
     save(accountsFile,accounts);
     const credentials=join(dir,'reset-login-credentials.txt');
     writeFileSync(credentials,`Username: ${user.username}\nPassword: ${password}\n`,{mode:0o600});chmodSync(credentials,0o600);

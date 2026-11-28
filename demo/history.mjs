@@ -3,7 +3,7 @@ import {historyRange} from '../history.mjs';
 import {snapshot} from './fixtures.mjs';
 const DAY=86400000;
 export function historyDemo(options={},now=Date.now()){
- const range=historyRange(options,now),allHosts=snapshot(now).hosts,hosts=allHosts.filter(h=>!options.hostId||h.id===options.hostId);
+ const range=historyRange(options,now),allHosts=snapshot(now).hosts,wanted=new Set([...(typeof options.hostIds==='string'?options.hostIds.split(',').filter(Boolean):options.hostIds||[]),...(options.hostId?[options.hostId]:[])]),hosts=allHosts.filter(h=>!wanted.size||wanted.has(h.id));
  const deviceMap=new Map(),userMap=new Map(),days=[];
  for(let time=range.from;time<=range.to;time+=DAY){
   const index=Math.floor(time/DAY),missing=index%13===0,hours=time===Math.floor(now/DAY)*DAY?(now-time)/3600000:24;

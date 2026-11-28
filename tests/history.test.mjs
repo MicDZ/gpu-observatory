@@ -113,3 +113,17 @@ test('online SQLite backup includes committed WAL records and refuses to overwri
   restored=new HistoryStore({file:target,now:()=>at+5000});near(restored.query(host.ownerId,{},at+5000).summary.observedGpuHours,5000/H);
  }finally{restored?.close();source?.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('history can be narrowed to several chosen devices',()=>{
+ const at=Date.parse('2026-09-21T10:00:00Z'),db=new HistoryStore({now:()=>at});
+ try{
+  const hosts=[['host-a',100],['host-b',50],['host-c',0]].map(([id,u])=>[{...host,id,name:id},u]);
+  for(const [h,u] of hosts){const s=sample([gpu({utilization:u})]);db.record(h,s,at);db.record(h,sample(s.gpus),at+10000);}
+  near(db.query(host.ownerId,{},at+10000).summary.avgUtilization,50);
+  near(db.query(host.ownerId,{hostIds:['host-a','host-b']},at+10000).summary.avgUtilization,75);
+  const one=db.query(host.ownerId,{hostIds:['host-c']},at+10000);
+  near(one.summary.avgUtilization,0);assert.deepEqual(one.devices.map(d=>d.hostId),['host-c']);
+  assert.equal(db.query(host.ownerId,{hostIds:["' OR 1=1 --"]},at+10000).summary.daysWithData,0,'ids stay literal');
+  assert.equal(db.query('someone-else',{hostIds:['host-a']},at+10000).summary.daysWithData,0,'owner scoping still applies');
+ }finally{db.close();}
+});

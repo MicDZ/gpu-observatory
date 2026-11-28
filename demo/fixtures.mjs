@@ -26,3 +26,20 @@ export function queue(now=Date.now()){
   {id:'demo-cluster-b',name:'Borealis · Demo cluster B',collectorUser:'demo',scope:'mine',visibility:'account-visible',intervalSeconds:60,status:'online',receivedAt:sample,jobSampledAt:sample,lastSuccessfulAt:sample,error:null,warning:null,jobs:secondJobs,counts:{running:2,pending:1,other:0,visible:3},users:secondUsers,usersWarning:null,partitions:[{name:'cpu-batch',availability:'up',nodes:12,state:'mix'}]}
  ]};
 }
+
+// Synthetic custom-source snapshots: an invented HPC portal pushed by a user script.
+export function customSources(now=Date.now()){
+  const job=(id,name,partition,state,seconds,node)=>({id,name,partition,state,elapsed:seconds,node});
+  return {serverTime:now,sources:[
+    {id:'custom-demo-portal',name:'Campus HPC portal',status:'online',receivedAt:now-12000,intervalSeconds:60,title:'Example portal (synthetic)',
+      metrics:[{key:'running',label:'Running',value:2,tone:'good'},{key:'queued',label:'Queued',value:1,tone:'warn'},
+        {key:'gpus',label:'GPUs in use',value:6,max:8,tone:'good'},{key:'credit',label:'Credit used',value:41.75,unit:'USD',tone:'info'},
+        {key:'session',label:'Session left',value:19.5,unit:'h',max:24,tone:'info'}],
+      tables:[{key:'active',title:'Active jobs',total:3,columns:[{key:'id',label:'Job'},{key:'name',label:'Name'},{key:'partition',label:'Partition'},{key:'state',label:'State',type:'state'},{key:'elapsed',label:'Elapsed',type:'duration'},{key:'node',label:'Node'}],
+        rows:[job('91024','vit-pretrain','a100','RUNNING',15840,'node-07'),job('91031','ablation-lr','a100','RUNNING',2210,'node-03'),job('91040','eval-sweep','a100_80','PENDING',0,null)]},
+       {key:'recent',title:'Recent jobs',total:24,columns:[{key:'id',label:'Job'},{key:'name',label:'Name'},{key:'state',label:'State',type:'state'},{key:'elapsed',label:'Elapsed',type:'duration'}],
+        rows:[job('90988','vit-pretrain','a100','COMPLETED',86100),job('90950','tokenizer-test','a100','FAILED',95),job('90911','eval-sweep','a100','TIMEOUT',21600),job('90874','ablation-wd','a100','CANCELLED',640)]}]},
+    {id:'custom-demo-backup',name:'Nightly backup',status:'warning',receivedAt:now-95000,intervalSeconds:300,message:'Last run copied 98% of files; 3 were locked.',
+      metrics:[{key:'size',label:'Copied',value:1.82,unit:'TB',tone:'info'},{key:'files',label:'Skipped files',value:3,tone:'warn'}],tables:[]}
+  ]};
+}

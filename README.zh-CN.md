@@ -32,6 +32,45 @@
 - GPU/CPU/内存/硬盘每 5 秒上报；Slurm 至少间隔 60 秒查询。中心服务器不会通过 SSH 轮询主机。
 - 密码登录、每台主机独立令牌、HTTPS、接口限流；PM2 用户态部署，无需 sudo。
 
+## 训练任务记录
+
+agent 可以通过随附的 `gpu-jobs` skill 记录每一次训练：任务名、项目、启动脚本、开始时间、GPU 小时数、峰值内存/显存、结束状态，以及排队中的计划任务。「训练任务」页集中展示，首页展开某张 GPU 时可以看到它当前正在跑的任务。详见 [Training job ledger](docs/TRAINING_JOBS.md)。
+
+## 自定义接口
+
+没有上报端的数据（没有 SSH 的集群门户、备份任务、预算等）也能显示在看板上。在「我的设备」创建一个**自定义接口**拿到推送密钥，任何脚本都可以把汇总指标和表格 `POST` 到 `/api/custom/ingest`，数据只对你自己的账号可见，显示在「自定义接口」页。详见 [Custom sources](docs/CUSTOM_SOURCES.md)。
+
+## macOS 菜单栏应用
+
+`macos/` 是原生菜单栏客户端（macOS 14+，SwiftUI，无第三方依赖）。菜单栏里每张 GPU 是一根细柱，按主机分组：实心高度代表利用率，空心框代表已被占用但空转，底部小点代表空闲。旁边显示一个数字（默认空闲 GPU 数，也可以换成平均利用率、总功耗或运行中的任务数）；主机刚离线、训练任务失联或 GPU 过热时前面会出现橙色圆点。点开后可以看到总览、每张 GPU 的指标和正在跑的训练任务、进程列表以及训练任务记录。拖动主机标题（或右键）可以调整主机顺序，设置里也有同样的列表；训练任务结束时可以发系统通知。
+
+```bash
+macos/scripts/build-app.sh --install     # 构建并复制 "GPU Observatory.app" 到 ~/Applications
+```
+
+用面板的用户名和密码登录。应用只用它们换取一次只读密钥（`gvt_…`），保存在钥匙串里；该密钥不能修改任何数据，可在「我的设备 → 训练任务 API 密钥」中查看和撤销。修改密码会让这些密钥失效。
+
+## 与其他方案的对比
+
+GPU Observatory 介于单机终端工具和完整的监控体系之间，面向共享 GPU 服务器或 Slurm 集群的实验室和小团队，重点回答"哪张卡空着、其余的卡被谁占着"。
+
+| | GPU Observatory | nvitop / gpustat | gpustat-web | DCGM Exporter + Prometheus + Grafana |
+| --- | --- | --- | --- | --- |
+| 多主机统一查看 | ✅ | ❌ 每个终端看一台 | ✅ | ✅ |
+| 采集方式 | 主机通过出站 HTTPS 主动上报 | 仅本机 | 中心通过 SSH 轮询主机 | Prometheus 拉取（每台主机需开放入站端口） |
+| GPU 进程对应用户名 | ✅ 含 PID、进程名、显存 | ✅ | ✅ | ❌ 默认没有 |
+| 历史数据 | ✅ SQLite：30 天分钟汇总、365 天每日汇总、用户排行 | ❌ 仅实时 | ❌ 仅实时 | ✅ 灵活，取决于保留策略 |
+| CPU / 内存 / 硬盘 | ✅ 各核心、进程 RSS、按用户硬盘用量 | 部分（nvitop 显示主机 CPU/内存） | ❌ | ✅ 需 node_exporter |
+| Slurm | ✅ 内置且只读：队列、排队原因、FairShare、GPU 小时 | ❌ | ❌ | 需另装 exporter 和面板 |
+| GPU 主机需要 root / sudo | ❌ 用户态 PM2 | ❌ | ❌（但需要 SSH 权限） | 通常以系统服务安装 |
+| 账号体系 | ✅ 按用户管理设备，有管理员角色 | — | ❌ | ✅ Grafana 用户 |
+| 添加主机 | 一次性安装链接（15 分钟有效，仅能使用一次） | `pip install` | 修改 SSH 主机列表 | 部署 exporter 并修改抓取配置 |
+| 移动端 | ✅ 响应式界面，可安装为 PWA | ❌ | 简单网页 | Grafana 网页 |
+| 告警 | ❌ | ❌ | ❌ | ✅ Alertmanager |
+| 平台 | Linux + NVIDIA 上报端 | NVIDIA | NVIDIA | NVIDIA |
+
+只想快速查看一台机器，用 nvitop 或 gpustat；需要告警、大规模集群或长期自定义查询，用 Prometheus/Grafana。需要跨几台主机看清每张卡被谁占用、没法安装 root 服务，或者想把 Slurm 和 GPU 用量放在同一个页面上，用 GPU Observatory。
+
 ## 必须有一台中心服务器
 
 可以是 VPS、家用服务器、Mac 或长期在线的工作站，**不需要 GPU**。它负责运行网站并接收所有主机的 HTTPS 上报，因此需要持续开机联网。中心运行 Node.js 22.16+；GPU 上报端目前支持 Linux NVIDIA 主机，需要 Python 3.10+、可用驱动/NVML，以及管理进程的 Node/PM2。
@@ -42,15 +81,28 @@
 
 ## 先试试虚拟面板
 
-不需要 GPU、账号或 Python 依赖：
+不需要 GPU、账号或 Python 依赖，只要 Node.js 22.16+：
 
 ```sh
-git clone <本仓库地址> gpu-observatory
-cd gpu-observatory
-npm run demo
+npx gpu-observatory demo
 ```
 
+在克隆的仓库里运行 `npm run demo` 效果相同。
+
 打开 **http://127.0.0.1:8790**。演示服务仅监听本机，只使用虚构数据，不读取真实机器指标或生产配置，不能作为正式部署使用。
+
+## 快速开始
+
+在中心服务器上安装（Node.js 22.16+，不需要 sudo，也不需要 GPU）：
+
+```sh
+npm install -g gpu-observatory
+gpu-observatory setup --quick-tunnel      # 或 --origin https://monitor.example.com，或 --tunnel-config 文件
+```
+
+`setup` 会生成私有配置、安装隔离的用户态 PM2 并启动中心；使用 `--quick-tunnel` 时会自动获取随机 HTTPS 地址并写入配置。命令会提示首次登录凭据所在的文件，凭据本身不会打印出来。登录后在 **我的设备 → 添加设备** 复制一次性安装命令，到每台 Linux GPU 服务器上运行即可。
+
+日常管理：`gpu-observatory status | logs | restart | stop | url`。升级：`npm install -g gpu-observatory@latest && gpu-observatory restart`，`~/.local/share/gpu-observatory-hub` 中的数据和配置会保留。运行 `gpu-observatory --help` 查看全部命令。
 
 ## 让 Agent 帮你部署
 
@@ -60,7 +112,7 @@ npm run demo
 
 [完整部署文档](docs/DEPLOYMENT_FOR_AGENTS.md)包含初始化、两种隧道方案、单独注册主机、上报端安装、PM2、Linux 开机恢复、macOS 登录后启动、Slurm、故障排查、更新和回滚。集群上的持久进程及开机设置需要符合所在站点政策。
 
-Quick Tunnel 换址后，`manage.mjs set-origin` 会保留凭据并更新中心配置和本地注册文件；还需要将各自的配置安全分发至对应上报端并重启。它不会自动修改远端主机。[换址步骤](docs/DEPLOYMENT_FOR_AGENTS.md#7-when-a-quick-tunnel-url-changes)
+Quick Tunnel 换址后，`gpu-observatory set-origin --origin <新地址>` 会保留凭据并更新中心配置和本地注册文件；还需要将各自的配置安全分发至对应上报端并重启。它不会自动修改远端主机。[换址步骤](docs/DEPLOYMENT_FOR_AGENTS.md#7-when-a-quick-tunnel-url-changes)
 
 ## 更多效果图
 

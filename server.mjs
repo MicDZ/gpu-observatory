@@ -4,10 +4,13 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from '
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeSlurm } from './slurm/schema.mjs';
+import { normalizeCustom } from './custom/schema.mjs';
 import { normalizeNetwork, normalizeSystem } from './system-schema.mjs';
 import { createAccounts, checkPassword, safeUser } from './accounts.mjs';
-import { managementRoutes, gpuModelNames } from './management.mjs';
+import { managementRoutes, gpuModelNames, customStatus } from './management.mjs';
 import { HistoryStore } from './history.mjs';
+import { JobStore } from './jobs.mjs';
+import { skillFiles } from './skill.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 export const digest = value => createHash('sha256').update(value).digest('hex');
@@ -46,16 +49,20 @@ export function createMonitor(config, options = {}) {
       config.hosts.some(h => !h.id || !/^[a-f0-9]{64}$/.test(h.tokenHash || ''))) throw new Error('Invalid authentication configuration');
   const now = options.now || Date.now;
   const history = config.history?.enabled===false ? null : new HistoryStore({file:config.history?.file || (config.stateFile ? join(dirname(config.stateFile),'history.sqlite') : ':memory:'),minuteRetentionDays:config.history?.minuteRetentionDays??30,dailyRetentionDays:config.history?.dailyRetentionDays??365,now});
+  const jobs = config.jobs?.enabled===false ? null : new JobStore({file:config.jobs?.file || (config.stateFile ? join(dirname(config.stateFile),'jobs.sqlite') : ':memory:'),now});
+  const jobLimits = new Map();
   let historyErrorLoggedAt=-Infinity;
   function historyFailure(){if(history)history.lastError=true;if(now()-historyErrorLoggedAt>60000){console.error(JSON.stringify({event:'history_storage_error',message:'History unavailable; check private storage'}));historyErrorLoggedAt=now();}}
   const secure = config.secureCookies !== false;
   const cookieName = secure ? '__Host-gpu_session' : 'gpu_session';
-  const sessions = new Map(), loginLimits = new Map(), ingestLimits = new Map();
+  const SESSION_TTL_MS = 30 * 24 * 3600000, SESSION_MAX_AGE = SESSION_TTL_MS / 1000;
+  const loginLimits = new Map(), ingestLimits = new Map();
   const accounts = createAccounts(config, config.accountsFile || (config.stateFile ? join(dirname(config.stateFile), 'accounts.json') : null), now);
   history?.reconcile(accounts.allDevices().map(h=>h.id));
   const hosts = { get:id => accounts.device(id), has:id => !!accounts.device(id), values:() => accounts.allDevices() };
-  const actor = req => { const key=session(req); return key ? accounts.user(sessions.get(key).userId) : null; };
-  const invalidate = uid => { history?.forgetBaseline(uid); for(const [key,s] of sessions) if(s.userId===uid) sessions.delete(key); };
+  const actor = req => accounts.sessionUser(sessionToken(req));
+  const appUser = req => { const a=req.headers.authorization||''; return a.startsWith('Bearer ')?accounts.apiToken(a.slice(7),'read')?.user||null:null; };
+  const invalidate = uid => { history?.forgetBaseline(uid); };
   const installer = readFileSync(join(root,'deploy/install-agent.py'),'utf8');
   const agentPackage = Object.fromEntries(['agent.py','system_sampler.py','requirements.txt','deploy/setup-agent.py','deploy/setup-node.py'].map(name=>{
     const content=readFileSync(join(root,name),'utf8');return [name.split('/').pop(),{content,sha256:digest(content)}];
@@ -71,23 +78,90 @@ export function createMonitor(config, options = {}) {
   const slurmInstaller = readFileSync(join(root,'deploy/install-slurm.py'),'utf8');
   const slurmSnapshots = new Map(), slurmReports = new Map();
   const snapshots = new Map(), recentReports = new Map();
+  const customSnapshots = new Map();
+  const customStateFile = config.customStateFile || (config.stateFile ? join(dirname(config.stateFile), 'custom-sources.json') : null);
   const stateFile = config.stateFile;
-  const assets = new Map(['/app.js', '/style.css', '/slurm.js', '/views.js', '/system.js', '/live-time.js',
+  const assets = new Map(['/app.js', '/jobs.js', '/style.css', '/slurm.js', '/custom.js', '/overview.js', '/views.js', '/system.js', '/live-time.js',
     '/history.js', '/history.css', '/management.js', '/management.css', '/pwa.js', '/pwa.css', '/i18n.js', '/sw.js', '/offline.html', '/manifest.webmanifest', '/manifest.en.webmanifest',
     '/icons/icon.svg', '/icons/app-192.png', '/icons/app-512.png', '/icons/app-maskable-512.png', '/icons/apple-touch-icon.png'
   ].map(path => [path, readFileSync(join(root, 'public', path))]));
+  // Public, secret-free skill install files: an agent is told to read https://HUB/skill.
+  const skillAssets = skillFiles(config.publicOrigin);
   if (stateFile && existsSync(stateFile)) {
     const saved = JSON.parse(readFileSync(stateFile, 'utf8'));
     for (const item of saved) if (hosts.has(item.id)) snapshots.set(item.id, item);
   }
+  if (customStateFile && existsSync(customStateFile)) {
+    for (const item of JSON.parse(readFileSync(customStateFile, 'utf8'))) if (accounts.customSource(item.id)) customSnapshots.set(item.id, item);
+  }
   if (config.slurmStateFile && existsSync(config.slurmStateFile)) {
     for (const item of JSON.parse(readFileSync(config.slurmStateFile, 'utf8'))) if (accounts.slurmSource(item.id)) slurmSnapshots.set(item.id, item);
   }
+
+  // ---- GPU utilization -> keyboard RGB -------------------------------------------------
+  // Loopback-only status feed for the desk keyboard. Publishes the average GPU utilization
+  // per configured device. Host list defaults to the lab fleet; override with
+  // config.led.hosts. When config.led.token is set, non-loopback callers must send it
+  // as the x-led-token header (or ?token=) so the public tunnel cannot read it.
+  const DEFAULT_LED_HOSTS = [];
+  const ledClients = new Set();
+  function ledState() {
+    const t = now();
+    const byName = new Map(accounts.allDevices().map(d => [d.name, d.id]));
+    const list = config.led && Array.isArray(config.led.hosts) && config.led.hosts.length ? config.led.hosts : DEFAULT_LED_HOSTS;
+    const hosts = list.map(name => {
+      const s = byName.has(name) ? snapshots.get(byName.get(name)) : null;
+      const age = s ? Math.max(0, t - s.receivedAt) : null;
+      const status = !s ? 'waiting' : age > 30000 ? 'offline' : s.error ? 'error' : 'online';
+      let util = null;
+      let gpus = [];
+      if (s && Array.isArray(s.gpus) && s.gpus.length) {
+        const vals = s.gpus.map(g => g.utilization).filter(v => typeof v === 'number' && Number.isFinite(v));
+        if (vals.length) util = Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+        // Per-GPU detail for the keyboard OLED: utilization % and memory %.
+        const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+        gpus = s.gpus.map(g => {
+          const used = num(g.memoryUsed), total = num(g.memoryTotal);
+          // GPU memory per user (MiB), largest first; NVML has no per-process utilization.
+          const byUser = new Map();
+          for (const p of Array.isArray(g.processes) ? g.processes : []) {
+            const user = typeof p.username === 'string' && p.username ? p.username : '?';
+            byUser.set(user, (byUser.get(user) || 0) + (num(p.gpuMemory) || 0));
+          }
+          const users = [...byUser].map(([user, mem]) => ({ user, mem })).sort((a, b) => b.mem - a.mem);
+          return {
+            index: g.index, name: typeof g.name === 'string' ? g.name : null,
+            util: num(g.utilization), mem: used !== null && total ? Math.round((used / total) * 1000) / 10 : null,
+            memUsed: used, memTotal: total, temp: num(g.temperature), users,
+          };
+        });
+      }
+      return { name, util, status, age, gpus };
+    });
+    return { ts: t, hosts };
+  }
+  const ledLocal = req => /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(req.headers.host || '');
+  const ledAllowed = req => {
+    if (ledLocal(req)) return true;
+    const token = config.led && config.led.token;
+    return !!token && equal(String(req.headers['x-led-token'] || ''), token);
+  };
+  const ledTimer = setInterval(() => {
+    if (!ledClients.size) return;
+    const payload = 'data: ' + JSON.stringify(ledState()) + '\n\n';
+    for (const client of ledClients) { try { client.write(payload); } catch { ledClients.delete(client); } }
+  }, 1000).unref();
   function persistSlurm() {
     if (!config.slurmStateFile) return;
     mkdirSync(dirname(config.slurmStateFile), { recursive: true, mode: 0o700 });
     writeFileSync(config.slurmStateFile + '.tmp', JSON.stringify([...slurmSnapshots.values()]), { mode: 0o600 });
     renameSync(config.slurmStateFile + '.tmp', config.slurmStateFile);
+  }
+  function persistCustom() {
+    if (!customStateFile) return;
+    mkdirSync(dirname(customStateFile), { recursive: true, mode: 0o700 });
+    writeFileSync(customStateFile + '.tmp', JSON.stringify([...customSnapshots.values()]), { mode: 0o600 });
+    renameSync(customStateFile + '.tmp', customStateFile);
   }
   function persist() {
     if (!stateFile) return;
@@ -103,16 +177,14 @@ export function createMonitor(config, options = {}) {
     return entry.n <= limit;
   }
   const cleanup = setInterval(() => {
-    for (const [key, value] of sessions) if (value.expires <= now()) sessions.delete(key);
-    for (const map of [loginLimits, ingestLimits]) for (const [key, value] of map) if (value.until <= now()) map.delete(key);
+    accounts.pruneSessions();
+    for (const map of [loginLimits, ingestLimits, jobLimits]) for (const [key, value] of map) if (value.until <= now()) map.delete(key);
     try{history?.prune(now());}catch{historyFailure();}
   }, 60000).unref();
-  function session(req) {
+  function sessionToken(req) {
     const match = (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='));
     if (!match) return null;
-    const key = digest(match.slice(cookieName.length + 1));
-    const value = sessions.get(key);
-    return value && value.expires > now() && accounts.user(value.userId) ? key : null;
+    return match.slice(cookieName.length + 1);
   }
   function reply(res, status, body, type = 'application/json; charset=utf-8') {
     res.writeHead(status, { 'Content-Type': type });
@@ -128,7 +200,8 @@ export function createMonitor(config, options = {}) {
   function originOK(req) { return req.headers.origin === config.publicOrigin; }
   const manage = managementRoutes({accounts, actor, json, reply, originOK, invalidate, snapshots, slurmSnapshots, now, origin:config.publicOrigin,
     removeSnapshot:id=>{history?.removeHost(id);snapshots.delete(id);recentReports.delete(id);persist();},
-    removeSlurmSnapshot:id=>{slurmSnapshots.delete(id);persistSlurm();}});
+    removeSlurmSnapshot:id=>{slurmSnapshots.delete(id);persistSlurm();},
+    customSnapshots, removeCustomSnapshot:id=>{customSnapshots.delete(id);persistCustom();}});
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -144,17 +217,81 @@ export function createMonitor(config, options = {}) {
         return reply(res, 426, { error: 'HTTPS required' });
       }
       if (path === '/healthz' && req.method === 'GET') return reply(res, 200, { ok: true });
+      if (path === '/api/gpu-led' && req.method === 'GET') {
+        if (!ledAllowed(req)) return reply(res, 401, { error: 'Unauthorized' });
+        return reply(res, 200, ledState());
+      }
+      if (path === '/api/gpu-led/stream' && req.method === 'GET') {
+        if (!ledAllowed(req)) return reply(res, 401, { error: 'Unauthorized' });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+        res.write(': gpu-led\n\n');
+        res.write('data: ' + JSON.stringify(ledState()) + '\n\n');
+        ledClients.add(res);
+        const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 15000);
+        req.on('close', () => { clearInterval(ping); ledClients.delete(res); });
+        return;
+      }
       if (/^\/api\/(me|devices|users)(\/|$)/.test(path) && req.method!=='GET') {
         const user=actor(req);
         if(user && !rate(loginLimits,'manage:'+user.id,30,60000)) return reply(res,429,{error:'操作过于频繁，请稍后重试'});
+      }
+      if(path==='/api/jobs'||path.startsWith('/api/jobs/')){
+        if(!jobs)return reply(res,404,{error:'训练任务记录未启用'});
+        const auth=req.headers.authorization||'';
+        const bearer=auth.startsWith('Bearer ')?auth.slice(7):null;
+        const viaToken=bearer?accounts.jobTokenUser(bearer):null;
+        // Read-only app tokens (gvt_…) may list jobs but never change them.
+        const viaApp=bearer&&!viaToken&&req.method==='GET'?appUser(req):null;
+        if(bearer&&!viaToken&&!viaApp)return reply(res,401,{error:'Unauthorized'});
+        const user=viaToken||viaApp||actor(req);if(!user)return reply(res,401,{error:'Unauthorized'});
+        if(!rate(jobLimits,'jobs:'+user.id,600,60000))return reply(res,429,{error:'操作过于频繁，请稍后重试'});
+        // Writes come from agents with a job token; browser sessions may only read or tidy up.
+        if(req.method!=='GET'&&!viaToken&&!originOK(req))return reply(res,403,{error:'Invalid origin'});
+        const devices=accounts.devices(user.id);
+        const resolveHost=value=>{
+          if(value==null||value==='')return {};
+          const v=String(value).trim().toLowerCase().slice(0,160);
+          const d=devices.find(d=>d.id.toLowerCase()===v)||devices.find(d=>d.name.toLowerCase()===v)||devices.find(d=>(snapshots.get(d.id)?.hostname||'').toLowerCase()===v)
+            ||devices.find(d=>(snapshots.get(d.id)?.hostname||'').toLowerCase().split('.')[0]===v.split('.')[0]);
+          return {hostId:d?.id??null,hostname:snapshots.get(d?.id)?.hostname||String(value).slice(0,160)};
+        };
+        const named=job=>({...job,hostName:devices.find(d=>d.id===job.hostId)?.name||null});
+        const query=new URL(req.url,'http://localhost').searchParams;
+        if(path==='/api/jobs'&&req.method==='GET'){
+          const result=jobs.list(user.id,{state:query.get('state')||'all',q:query.get('q')||'',project:query.get('project')||'',limit:query.get('limit'),before:query.get('before')});
+          const since=Date.parse(new Date(now()).toISOString().slice(0,7)+'-01T00:00:00Z');
+          return reply(res,200,{serverTime:now(),...result,jobs:result.jobs.map(named),summary:jobs.summary(user.id,since)});
+        }
+        if(path==='/api/jobs'&&req.method==='POST'){
+          if(!viaToken)return reply(res,403,{error:'需要训练任务 API 密钥'});
+          const body=await json(req,64*1024);
+          return reply(res,201,{job:named(jobs.create(user.id,body,resolveHost(body.host)))});
+        }
+        const m=/^\/api\/jobs\/(job_[a-f0-9]{18})(?:\/(start|heartbeat|finish|cancel))?$/.exec(path);
+        if(!m)return reply(res,404,{error:'Not found'});
+        const [,jobId,action]=m;
+        if(!action&&req.method==='GET')return reply(res,200,{job:named(jobs.view(jobs.row(jobId,user.id)))});
+        if(!action&&req.method==='DELETE'){jobs.remove(user.id,jobId);return reply(res,200,{ok:true});}
+        if(req.method==='PATCH'&&!action){if(!viaToken)return reply(res,403,{error:'需要训练任务 API 密钥'});return reply(res,200,{job:named(jobs.update(user.id,jobId,await json(req,64*1024)))});}
+        if(req.method==='POST'&&action){
+          const body=action==='cancel'&&!viaToken?{}:await json(req,64*1024);
+          if(action!=='cancel'&&!viaToken)return reply(res,403,{error:'需要训练任务 API 密钥'});
+          const job=action==='start'?jobs.start(user.id,jobId,body,resolveHost(body.host)):action==='heartbeat'?jobs.heartbeat(user.id,jobId,body)
+            :jobs.finish(user.id,jobId,action==='cancel'?{status:'cancelled',message:body.message}:body);
+          return reply(res,200,{job:named(job)});
+        }
+        return reply(res,405,{error:'Method not allowed'});
       }
       if(path==='/api/history'&&req.method==='GET'){
         const user=actor(req);if(!user)return reply(res,401,{error:'Unauthorized'});
         if(!rate(loginLimits,'history:'+user.id,30,60000))return reply(res,429,{error:'操作过于频繁，请稍后重试'});
         if(!history)return reply(res,200,{enabled:false});
-        const query=new URL(req.url,'http://localhost').searchParams,hostId=query.get('hostId')||'';
-        if(hostId&&!accounts.devices(user.id).some(h=>h.id===hostId))return reply(res,404,{error:'设备不存在'});
-        const options={hostId};for(const key of ['days','from','to'])if(query.has(key))options[key]=query.get(key);
+        const query=new URL(req.url,'http://localhost').searchParams;
+        const hostIds=[...new Set([...(query.get('hostIds')||'').split(','),query.get('hostId')||''].map(v=>v.trim()).filter(Boolean))];
+        if(hostIds.length>200)return reply(res,400,{error:'参数无效'});
+        const owned=new Set(accounts.devices(user.id).map(h=>h.id));
+        if(hostIds.some(id=>!owned.has(id)))return reply(res,404,{error:'设备不存在'});
+        const options={hostIds};for(const key of ['days','from','to'])if(query.has(key))options[key]=query.get(key);
         try{const result=history.query(user.id,options,now());result.hosts=accounts.devices(user.id).map(h=>({id:h.id,name:h.name}));const names=new Map(result.hosts.map(h=>[h.id,h.name]));for(const row of result.devices)row.hostName=names.get(row.hostId)||row.hostName;return reply(res,200,result);}
         catch(error){if(error.status)throw error;historyFailure();return reply(res,503,{error:'历史数据库暂时不可用'});}
       }
@@ -213,6 +350,27 @@ export function createMonitor(config, options = {}) {
         slurmSnapshots.set(source.id, saved); persistSlurm();
         return reply(res, 200, { ok: true });
       }
+      if (path === '/api/custom/ingest' && req.method === 'POST') {
+        const auth = req.headers.authorization || '';
+        const source = auth.startsWith('Bearer ') ? accounts.customByToken(auth.slice(7).trim()) : null;
+        if (!source) return reply(res, 401, { error: 'Unauthorized' });
+        if (!rate(ingestLimits, 'custom:' + source.id, 12, 60000)) return reply(res, 429, { error: 'Too many reports' });
+        const body = await json(req, 1024 * 1024);
+        let snapshot;
+        try { snapshot = normalizeCustom(body); } catch (error) { return reply(res, 400, { error: error.message || 'Invalid custom snapshot' }); }
+        const previous = customSnapshots.get(source.id);
+        if (snapshot.reportId && previous?.reportId === snapshot.reportId) return reply(res, 409, { error: 'Duplicate snapshot' });
+        customSnapshots.set(source.id, { ...snapshot, id: source.id, receivedAt: now() }); persistCustom();
+        return reply(res, 200, { ok: true });
+      }
+      if (path === '/api/custom' && req.method === 'GET') {
+        const user = actor(req); if (!user) return reply(res, 401, { error: 'Unauthorized' });
+        const time = now();
+        return reply(res, 200, { serverTime: time, sources: accounts.customSources(user.id).map(source => {
+          const s = customSnapshots.get(source.id);
+          return { ...(s || {}), id: source.id, name: source.name, status: customStatus(s, time), receivedAt: s?.receivedAt ?? null };
+        }) });
+      }
       if (path === '/api/slurm' && req.method === 'GET') {
         const user=actor(req); if (!user) return reply(res, 401, { error: 'Unauthorized' });
         const time = now();
@@ -244,6 +402,7 @@ export function createMonitor(config, options = {}) {
         if (recent.size > 128) recent.delete(recent.values().next().value);
         // Host clocks may drift; freshness is measured only by the hub's receipt time.
         snapshots.set(host.id, { ...snapshot, gpuModels:gpuModelNames(snapshot.error ? snapshots.get(host.id) : snapshot), id: host.id, receivedAt: now(), clockSkewSeconds: Math.round((snapshot.collectedAt - now()) / 1000) });
+        try { if (!snapshot.error) jobs?.observe(host.id, snapshot.gpus, now()); } catch {}
         persist();
         return reply(res, 200, { ok: true });
       }
@@ -257,27 +416,49 @@ export function createMonitor(config, options = {}) {
         const valid=await checkPassword(body.password,user || config);
         if (!valid || !user || !accounts.user(user.id) || accounts.user(user.id).passwordHash!==user.passwordHash) return reply(res, 401, { error: '用户名或密码错误' });
         loginLimits.delete('ip:' + ip);
-        if (sessions.size >= 1000) sessions.delete(sessions.keys().next().value);
-        const token = randomBytes(32).toString('base64url');
-        sessions.set(digest(token), { userId:user.id, expires: now() + 12 * 3600000 });
-        res.setHeader('Set-Cookie', `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200${secure ? '; Secure' : ''}`);
+        const token = accounts.createSession(user.id, SESSION_TTL_MS);
+        const expires = new Date(now() + SESSION_TTL_MS).toUTCString();
+        res.setHeader('Set-Cookie', `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MAX_AGE}; Expires=${expires}${secure ? '; Secure' : ''}`);
         return reply(res, 200, { ok: true, onboarding:accounts.devices(user.id).length===0 });
       }
       if (path === '/api/logout' && req.method === 'POST') {
         if (!originOK(req)) return reply(res, 403, { error: 'Invalid origin' });
-        const key = session(req); if (key) sessions.delete(key);
+        const token = sessionToken(req); if (token) accounts.deleteSession(token);
         res.setHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`);
         return reply(res, 200, { ok: true });
       }
+      if (path === '/api/app/login' && req.method === 'POST') {
+        // Native desktop apps exchange a password for a read-only token. They send no Origin;
+        // a browser always does, so any foreign Origin is rejected.
+        if (req.headers.origin && !originOK(req)) return reply(res, 403, { error: 'Invalid origin' });
+        const ip = req.headers['cf-connecting-ip'] || req.socket.remoteAddress;
+        if (!rate(loginLimits, 'ip:' + ip, 8, 15 * 60000) || !rate(loginLimits, 'global', 100, 15 * 60000)) return reply(res, 429, { error: '登录尝试过多，请稍后重试' });
+        const body = await json(req, 4096);
+        if (typeof body.password !== 'string' || body.password.length > 512 || typeof body.username !== 'string') return reply(res, 400, { error: '请输入用户名和密码' });
+        const user=accounts.byName(body.username);
+        const valid=await checkPassword(body.password,user || config);
+        if (!valid || !user || !accounts.user(user.id) || accounts.user(user.id).passwordHash!==user.passwordHash) return reply(res, 401, { error: '用户名或密码错误' });
+        loginLimits.delete('ip:' + ip);
+        const device=typeof body.device==='string'?body.device.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,60):'';
+        const issued=accounts.addJobToken(user.id,'Mac'+(device?' · '+device:''),'read');
+        return reply(res, 200, { token: issued.token, user: safeUser(accounts.user(user.id)) });
+      }
+      if (path === '/api/app/logout' && req.method === 'POST') {
+        const auth=req.headers.authorization||'', t=auth.startsWith('Bearer ')?accounts.apiToken(auth.slice(7),'read'):null;
+        if (!t) return reply(res, 401, { error: 'Unauthorized' });
+        accounts.deleteJobToken(t.user.id, t.id);
+        return reply(res, 200, { ok: true });
+      }
       if (path === '/api/snapshot' && req.method === 'GET') {
-        const user=actor(req); if (!user) return reply(res, 401, { error: 'Unauthorized' });
+        const user=(req.headers.authorization||'').startsWith('Bearer ')?appUser(req):actor(req); if (!user) return reply(res, 401, { error: 'Unauthorized' });
         const time = now();
         return reply(res, 200, { serverTime: time, refreshSeconds: 5, username: user.username, user:safeUser(user), hosts: accounts.devices(user.id).map(host => {
           const s = snapshots.get(host.id);
-          return { id: host.id, name: host.name, ...s, status: !s ? 'waiting' : time - s.receivedAt > 30000 ? 'offline' : s.error ? 'error' : 'online',
+          return { id: host.id, name: host.name, ...s, jobs: jobs ? jobs.running(user.id, host.id) : [], status: !s ? 'waiting' : time - s.receivedAt > 30000 ? 'offline' : s.error ? 'error' : 'online',
             systemStatus: !s ? 'waiting' : time - s.receivedAt > 30000 ? 'offline' : !s.system ? 'waiting' : s.system.error ? 'error' : 'online' };
         }) });
       }
+      if (skillAssets.has(path) && req.method === 'GET') { const f = skillAssets.get(path); return reply(res, 200, f.body, f.type); }
       if (assets.has(path) && req.method === 'GET') {
         if (path === '/sw.js') res.setHeader('Service-Worker-Allowed', '/');
         const type = path.endsWith('.js') ? 'text/javascript; charset=utf-8' : path.endsWith('.css') ? 'text/css; charset=utf-8' :
@@ -285,8 +466,8 @@ export function createMonitor(config, options = {}) {
           path.endsWith('.webmanifest') ? 'application/manifest+json; charset=utf-8' : 'text/html; charset=utf-8';
         return reply(res, 200, assets.get(path), type);
       }
-      if (path === '/devices' && req.method === 'GET') return reply(res,200,readFileSync(join(root,'public',session(req)?'devices.html':'login.html')),'text/html; charset=utf-8');
-      if (path === '/' && req.method === 'GET') return reply(res, 200, readFileSync(join(root, 'public', session(req) ? 'index.html' : 'login.html')), 'text/html; charset=utf-8');
+      if (path === '/devices' && req.method === 'GET') return reply(res,200,readFileSync(join(root,'public',actor(req)?'devices.html':'login.html')),'text/html; charset=utf-8');
+      if (path === '/' && req.method === 'GET') return reply(res, 200, readFileSync(join(root, 'public', actor(req) ? 'index.html' : 'login.html')), 'text/html; charset=utf-8');
       return reply(res, 404, { error: 'Not found' });
     } catch (err) {
       console.error(JSON.stringify({ event: 'request_error', status: err.status || 500, message: err.status ? err.message : 'Internal error' }));
@@ -296,7 +477,7 @@ export function createMonitor(config, options = {}) {
   server.requestTimeout = 10000;
   server.headersTimeout = 10000;
   server.keepAliveTimeout = 5000;
-  server.on('close', () => {clearInterval(cleanup);history?.close();});
+  server.on('close', () => {clearInterval(cleanup);clearInterval(ledTimer);history?.close();jobs?.close();});
   return server;
 }
 
@@ -304,6 +485,7 @@ if (process.env.GPU_MONITOR_CONFIG || process.argv[1] === fileURLToPath(import.m
   const configPath=process.env.GPU_MONITOR_CONFIG || join(root, 'config.json');
   const config = JSON.parse(readFileSync(configPath, 'utf8'));
   config.accountsFile ||= join(config.stateFile ? dirname(config.stateFile) : dirname(configPath), 'accounts.json');
+  config.jobs={...config.jobs,file:config.jobs?.file || join(config.stateFile ? dirname(config.stateFile) : dirname(configPath),'jobs.sqlite')};
   config.history={...config.history,file:config.history?.file || join(config.stateFile ? dirname(config.stateFile) : dirname(configPath),'history.sqlite')};
   const server = createMonitor(config);
   server.listen(config.port || 8787, '127.0.0.1', () => console.log(`GPU dashboard listening on 127.0.0.1:${config.port || 8787}`));

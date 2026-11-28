@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0c1018"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="GPU Monitor"><title data-i18n="GPU Observatory · 算力看板">GPU Observatory · 算力看板</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icons/icon.svg?v=3" type="image/svg+xml"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=3"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/pwa.css"><script src="/i18n.js" defer></script><script src="/live-time.js" defer></script><script src="/pwa.js" defer></script><script src="/views.js" defer></script><script src="/app.js" defer></script><script src="/system.js" defer></script><script src="/slurm.js" defer></script><link rel="stylesheet" href="/history.css"><script src="/history.js" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0c1018"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="GPU Monitor"><title data-i18n="GPU Observatory · 算力看板">GPU Observatory · 算力看板</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icons/icon.svg?v=3" type="image/svg+xml"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=3"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/pwa.css"><script src="/i18n.js" defer></script><script src="/live-time.js" defer></script><script src="/pwa.js" defer></script><script src="/views.js" defer></script><script src="/jobs.js" defer></script><script src="/app.js" defer></script><script src="/system.js" defer></script><script src="/slurm.js" defer></script><script src="/custom.js" defer></script><script src="/overview.js" defer></script><link rel="stylesheet" href="/history.css"><script src="/history.js" defer></script></head>
 <body data-page="dashboard">
 <div class="workspace">
   <header class="topbar">
@@ -8,58 +8,84 @@
     <div class="top-actions"><div class="live"><span id="live-dot" class="dot"></span><span id="refresh-state"><span data-i18n="连接中…">连接中…</span></span></div><span id="account">—</span><a class="ghost" href="/devices" data-i18n="我的设备">我的设备</a><select class="language-switch" data-language-switch aria-label="语言" data-i18n-aria-label="语言"><option value="zh">中文</option><option value="en">English</option></select><button class="install-app" data-install-app type="button"><span data-i18n="安装应用">安装应用</span></button><button id="logout" class="ghost"><span data-i18n="退出">退出</span></button></div>
   </header>
   <main>
-    <nav class="view-tabs" aria-label="监控视图" data-i18n-aria-label="监控视图"><button id="view-gpu" class="view-tab selected" aria-pressed="true"><span data-i18n="GPU 概览">GPU 概览</span></button><button id="view-cpu" class="view-tab" aria-pressed="false">CPU</button><button id="view-memory" class="view-tab" aria-pressed="false"><span data-i18n="内存">内存</span></button><button id="view-disk" class="view-tab" aria-pressed="false"><span data-i18n="硬盘">硬盘</span></button><button id="view-slurm" class="view-tab" aria-pressed="false"><span data-i18n="Slurm 队列">Slurm 队列</span> <span id="slurm-tab-count" class="count">—</span></button><button id="view-history" class="view-tab" aria-pressed="false"><span data-i18n="历史分析">历史分析</span></button></nav>
+    <nav class="view-tabs" aria-label="监控视图" data-i18n-aria-label="监控视图"><button id="view-gpu" class="view-tab selected" aria-pressed="true"><span data-i18n="GPU 概览">GPU 概览</span></button><button id="view-cpu" class="view-tab" aria-pressed="false">CPU</button><button id="view-memory" class="view-tab" aria-pressed="false"><span data-i18n="内存">内存</span></button><button id="view-disk" class="view-tab" aria-pressed="false"><span data-i18n="硬盘">硬盘</span></button><button id="view-slurm" class="view-tab" aria-pressed="false"><span data-i18n="Slurm 队列">Slurm 队列</span> <span id="slurm-tab-count" class="count">—</span></button><button id="view-jobs" class="view-tab" aria-pressed="false"><span data-i18n="训练任务">训练任务</span> <span id="jobs-tab-count" class="count">—</span></button><button id="view-custom" class="view-tab" aria-pressed="false"><span data-i18n="自定义接口">自定义接口</span> <span id="custom-tab-count" class="count">—</span></button><button id="view-history" class="view-tab" aria-pressed="false"><span data-i18n="历史分析">历史分析</span></button></nav>
     <div id="gpu-panel">
     <section class="summary" aria-label="集群摘要" data-i18n-aria-label="集群摘要">
-      <div><span><span data-i18n="主机">主机</span></span><strong id="stat-hosts">—</strong></div>
+      <div><span data-i18n="主机">主机</span><strong id="stat-hosts">—</strong></div>
       <div><span>GPU</span><strong id="stat-gpus">—</strong></div>
-      <div><span><span data-i18n="用户数">用户数</span></span><strong id="stat-users">—</strong></div>
-      <div class="memory-summary"><span><span data-i18n="显存">显存</span></span><strong id="stat-memory">—</strong><small id="stat-memory-total"></small></div>
+      <div><span data-i18n="用户数">用户数</span><strong id="stat-users">—</strong></div>
+      <div class="stat-meter memory"><span data-i18n="显存">显存</span><strong id="stat-memory">—</strong><small id="stat-memory-total"></small><i id="stat-memory-bar"></i></div>
+      <div class="stat-meter power"><span data-i18n="功耗">功耗</span><strong id="stat-power">—</strong><small id="stat-power-total"></small><i id="stat-power-bar"></i></div>
     </section>
     <div id="connection-error" class="notice" role="status" hidden></div>
     <section class="toolbar">
-      <div class="view-label"><span data-i18n="全部主机">全部主机</span> <span id="host-count" class="count">0</span></div>
       <div class="filters"><input id="search" type="search" aria-label="搜索主机、用户、进程或 PID" data-i18n-aria-label="搜索主机、用户、进程或 PID" placeholder="主机 / 用户 / 进程 / PID" data-i18n-placeholder="主机 / 用户 / 进程 / PID"><label class="checkbox"><input id="free-only" type="checkbox"><span data-i18n="仅空闲">仅空闲</span></label><button id="expand-all" class="small-button"><span data-i18n="展开进程">展开进程</span></button><button id="collapse-all" class="small-button"><span data-i18n="收起全部">收起全部</span></button></div>
+      <div class="toolbar-right"><button id="overview-customize-btn" class="small-button" type="button" aria-expanded="false" aria-controls="overview-customizer"><span data-i18n="自定义概览">自定义概览</span></button></div>
     </section>
-    <div class="fleet-wrap">
-      <table class="fleet-table" aria-label="GPU 总览" data-i18n-aria-label="GPU 总览">
-        <colgroup><col class="col-gpu"><col class="col-util"><col class="col-memory"><col class="col-temp"><col class="col-power"><col class="col-users"><col class="col-process"></colgroup>
-        <thead><tr><th scope="col">GPU</th><th scope="col"><span data-i18n="利用率">利用率</span></th><th scope="col"><span data-i18n="显存">显存</span> <span class="unit">GiB</span></th><th scope="col" class="optional-col"><span data-i18n="温度">温度</span></th><th scope="col" class="optional-col"><span data-i18n="功耗">功耗</span></th><th scope="col"><span data-i18n="用户">用户</span></th><th scope="col"><span data-i18n="进程">进程</span> <span class="unit"><span data-i18n="点击展开">点击展开</span></span></th></tr></thead>
-        <tbody id="hosts"><tr><td colspan="7" class="empty"><span data-i18n="正在加载…">正在加载…</span></td></tr></tbody>
-      </table>
+    <section id="overview-customizer" class="overview-customizer" aria-label="自定义概览视图" data-i18n-aria-label="自定义概览视图" hidden></section>
+    <div id="overview-sections" class="overview-sections">
+      <div id="overview-sec-gpu" class="overview-section">
+        <div class="fleet" aria-label="GPU 总览" data-i18n-aria-label="GPU 总览">
+          <div class="fleet-head" aria-hidden="true"><span>GPU</span><span data-i18n="利用率">利用率</span><span data-i18n="显存">显存</span><span data-i18n="功耗">功耗</span><span data-i18n="温度">温度</span><span data-i18n="用户">用户</span><span data-i18n="进程">进程</span></div>
+          <div id="hosts"><p class="empty"><span data-i18n="正在加载…">正在加载…</span></p></div>
+        </div>
+      </div>
+      <section id="overview-sec-custom" class="overview-section" hidden></section>
+      <section id="overview-sec-slurm" class="overview-section" hidden></section>
+      <section id="overview-sec-jobs" class="overview-section" hidden></section>
     </div>
-    <footer class="page-foot"><span><span data-i18n="每 5 秒刷新 · 30 秒未上报标记离线">每 5 秒刷新 · 30 秒未上报标记离线</span></span><span><span data-i18n="点击主机名折叠 · 展开状态会保留">点击主机名折叠 · 展开状态会保留</span></span></footer>
     </div>
     <section id="cpu-panel" aria-label="CPU 使用情况" data-i18n-aria-label="CPU 使用情况" hidden>
       <div class="resource-summary" id="cpu-summary"></div>
-      <div class="resource-toolbar"><input id="cpu-search" type="search" aria-label="搜索 CPU 主机、用户或进程" data-i18n-aria-label="搜索 CPU 主机、用户或进程" placeholder="主机 / 用户 / 进程 / PID" data-i18n-placeholder="主机 / 用户 / 进程 / PID"><span><span data-i18n="每 5 秒更新 · 点击主机展开">每 5 秒更新 · 点击主机展开</span></span></div>
+      <div class="resource-toolbar"><input id="cpu-search" type="search" aria-label="搜索 CPU 主机、用户或进程" data-i18n-aria-label="搜索 CPU 主机、用户或进程" placeholder="主机 / 用户 / 进程 / PID" data-i18n-placeholder="主机 / 用户 / 进程 / PID"></div>
       <div id="cpu-hosts" class="resource-hosts"><p class="empty"><span data-i18n="等待主机数据…">等待主机数据…</span></p></div>
-      <footer class="page-foot"><span><span data-i18n="主机利用率范围 0–100%；进程 CPU 的 100% 表示占满一个逻辑核心。">主机利用率范围 0–100%；进程 CPU 的 100% 表示占满一个逻辑核心。</span></span><span><span data-i18n="仅已接入的 GPU 主机">仅已接入的 GPU 主机</span></span></footer>
+      <footer class="page-foot"><span><span data-i18n="主机利用率范围 0–100%；进程 CPU 的 100% 表示占满一个逻辑核心。">主机利用率范围 0–100%；进程 CPU 的 100% 表示占满一个逻辑核心。</span></span></footer>
     </section>
     <section id="memory-panel" aria-label="系统内存使用情况" data-i18n-aria-label="系统内存使用情况" hidden>
       <div class="resource-summary" id="memory-summary"></div>
-      <div class="resource-toolbar"><input id="memory-search" type="search" aria-label="搜索内存主机、用户或进程" data-i18n-aria-label="搜索内存主机、用户或进程" placeholder="主机 / 用户 / 进程 / PID" data-i18n-placeholder="主机 / 用户 / 进程 / PID"><span><span data-i18n="系统 RAM · 每 5 秒更新">系统 RAM · 每 5 秒更新</span></span></div>
+      <div class="resource-toolbar"><input id="memory-search" type="search" aria-label="搜索内存主机、用户或进程" data-i18n-aria-label="搜索内存主机、用户或进程" placeholder="主机 / 用户 / 进程 / PID" data-i18n-placeholder="主机 / 用户 / 进程 / PID"></div>
       <div id="memory-hosts" class="resource-hosts"><p class="empty"><span data-i18n="等待主机数据…">等待主机数据…</span></p></div>
-      <footer class="page-foot"><span><span data-i18n="已用 = 总量 − 可用量；进程 RSS 含共享页，不能直接相加作为主机已用内存。">已用 = 总量 − 可用量；进程 RSS 含共享页，不能直接相加作为主机已用内存。</span></span><span><span data-i18n="仅已接入的 GPU 主机">仅已接入的 GPU 主机</span></span></footer>
+      <footer class="page-foot"><span><span data-i18n="已用 = 总量 − 可用量；进程 RSS 含共享页，不能直接相加作为主机已用内存。">已用 = 总量 − 可用量；进程 RSS 含共享页，不能直接相加作为主机已用内存。</span></span></footer>
     </section>
     <section id="disk-panel" aria-label="硬盘使用情况" data-i18n-aria-label="硬盘使用情况" hidden>
       <div class="resource-summary" id="disk-summary"></div>
-      <div class="resource-toolbar"><input id="disk-search" type="search" aria-label="搜索硬盘主机、挂载点或设备" data-i18n-aria-label="搜索硬盘主机、挂载点或设备" placeholder="主机 / 挂载点 / 设备" data-i18n-placeholder="主机 / 挂载点 / 设备"><span><span data-i18n="本地文件系统 · 每 5 秒更新">本地文件系统 · 每 5 秒更新</span></span></div>
+      <div class="resource-toolbar"><input id="disk-search" type="search" aria-label="搜索硬盘主机、挂载点或设备" data-i18n-aria-label="搜索硬盘主机、挂载点或设备" placeholder="主机 / 挂载点 / 设备" data-i18n-placeholder="主机 / 挂载点 / 设备"></div>
       <div id="disk-hosts" class="resource-hosts"><p class="empty"><span data-i18n="等待主机数据…">等待主机数据…</span></p></div>
-      <footer class="page-foot"><span><span data-i18n="仅统计本地物理文件系统；网络挂载和临时文件系统不纳入容量汇总。">仅统计本地物理文件系统；网络挂载和临时文件系统不纳入容量汇总。</span></span><span><span data-i18n="仅已接入的 GPU 主机">仅已接入的 GPU 主机</span></span></footer>
+      <footer class="page-foot"><span><span data-i18n="仅统计本地物理文件系统；网络挂载和临时文件系统不纳入容量汇总。">仅统计本地物理文件系统；网络挂载和临时文件系统不纳入容量汇总。</span></span></footer>
     </section>
     <section id="slurm-panel" aria-label="Slurm 队列" data-i18n-aria-label="Slurm 队列" hidden>
       <div id="slurm-fetch-error" class="notice" role="status" hidden></div>
       <div class="slurm-toolbar"><input id="slurm-search" type="search" aria-label="搜索 Slurm 作业、用户或分区" data-i18n-aria-label="搜索 Slurm 作业、用户或分区" placeholder="作业 ID / 用户 / 分区 / 原因" data-i18n-placeholder="作业 ID / 用户 / 分区 / 原因"><select id="slurm-state" aria-label="Slurm 作业状态" data-i18n-aria-label="Slurm 作业状态"><option value="all" data-i18n="全部状态">全部状态</option><option value="PENDING" data-i18n="排队中">排队中</option><option value="RUNNING" data-i18n="运行中">运行中</option><option value="other" data-i18n="其他状态">其他状态</option></select></div>
       <div id="slurm-sources"><p class="empty"><span data-i18n="正在读取队列缓存…">正在读取队列缓存…</span></p></div>
-      <footer class="page-foot"><span><span data-i18n="每 60 秒采集 · ≈ 时长由前端每秒推算">每 60 秒采集 · ≈ 时长由前端每秒推算</span></span><span><span data-i18n="优先级不等于实际启动顺序">优先级不等于实际启动顺序</span></span></footer>
+      <footer class="page-foot"><span><span data-i18n="优先级不等于实际启动顺序">优先级不等于实际启动顺序</span></span></footer>
+    </section>
+    <section id="jobs-panel" aria-label="训练任务" data-i18n-aria-label="训练任务" hidden>
+      <section class="summary">
+        <div><span data-i18n="运行中">运行中</span><strong id="jobs-stat-running">—</strong></div>
+        <div><span data-i18n="排队中">排队中</span><strong id="jobs-stat-queued">—</strong></div>
+        <div><span data-i18n="本月完成">本月完成</span><strong id="jobs-stat-finished">—</strong></div>
+        <div><span data-i18n="本月 GPU 小时">本月 GPU 小时</span><strong id="jobs-stat-hours">—</strong></div>
+      </section>
+      <p id="jobs-error" class="notice" role="status" hidden></p>
+      <section class="toolbar"><div class="filters"><input id="jobs-search" type="search" aria-label="搜索训练任务" data-i18n-aria-label="搜索训练任务" placeholder="任务 / 项目 / 脚本 / 主机" data-i18n-placeholder="任务 / 项目 / 脚本 / 主机"><select id="jobs-project" class="small-select" aria-label="项目" data-i18n-aria-label="项目"><option value="" data-i18n="全部项目">全部项目</option></select></div></section>
+      <p id="jobs-empty-hint" class="jobs-hint" hidden><span data-i18n="还没有训练任务。在「我的设备」创建训练任务 API 密钥，然后把生成的话发给 agent；或者直接让 agent 读取：">还没有训练任务。在「我的设备」创建训练任务 API 密钥，然后把生成的话发给 agent；或者直接让 agent 读取：</span> <code id="jobs-install"></code></p>
+      <div class="jobs-head" aria-hidden="true"><span data-i18n="任务">任务</span><span data-i18n="位置">位置</span><span data-i18n="开始">开始</span><span data-i18n="时长">时长</span><span data-i18n="GPU 小时">GPU 小时</span><span data-i18n="内存">内存</span><span data-i18n="显存">显存</span><span data-i18n="进度">进度</span></div>
+      <section class="job-group"><h2 data-i18n="运行中">运行中</h2><div id="jobs-running" class="job-list"></div></section>
+      <section class="job-group"><h2 data-i18n="排队中">排队中</h2><div id="jobs-queued" class="job-list"></div></section>
+      <section class="job-group"><h2 data-i18n="已结束">已结束</h2><div id="jobs-finished" class="job-list"><p class="empty"><span data-i18n="正在加载…">正在加载…</span></p></div><button id="jobs-more" class="small-button jobs-more" type="button" hidden data-i18n="加载更多">加载更多</button></section>
+    </section>
+    <section id="custom-panel" aria-label="自定义接口" data-i18n-aria-label="自定义接口" hidden>
+      <div id="custom-fetch-error" class="notice" role="status" hidden></div>
+      <div class="slurm-toolbar"><input id="custom-search" type="search" aria-label="搜索自定义接口数据" data-i18n-aria-label="搜索自定义接口数据" placeholder="搜索表格内容" data-i18n-placeholder="搜索表格内容"></div>
+      <div id="custom-sources"><p class="empty"><span data-i18n="正在加载…">正在加载…</span></p></div>
     </section>
     <section id="history-panel" aria-label="GPU 历史分析" data-i18n-aria-label="GPU 历史分析" hidden>
-      <div class="history-heading"><div><h1 data-i18n="GPU 历史分析">GPU 历史分析</h1><p class="muted" data-i18n="每日趋势与用量排行 · 按 UTC 自然日统计">每日趋势与用量排行 · 按 UTC 自然日统计</p></div><button id="history-refresh" class="small-button" data-i18n="刷新">刷新</button></div>
+      <div class="history-heading"><div><h1 data-i18n="GPU 历史分析">GPU 历史分析</h1></div><button id="history-refresh" class="small-button" data-i18n="刷新">刷新</button></div>
       <form id="history-filters" class="history-filters">
         <label><span data-i18n="时间范围">时间范围</span><select id="history-period"><option value="7" data-i18n="最近 7 天">最近 7 天</option><option value="30" data-i18n="最近 30 天">最近 30 天</option><option value="90" data-i18n="最近 90 天">最近 90 天</option><option value="365" data-i18n="最近 365 天">最近 365 天</option><option value="custom" data-i18n="自定义日期">自定义日期</option></select></label>
         <label id="history-from-label" hidden><span data-i18n="开始日期">开始日期</span><input id="history-from" type="date"></label><label id="history-to-label" hidden><span data-i18n="结束日期">结束日期</span><input id="history-to" type="date"></label>
-        <label><span data-i18n="设备">设备</span><select id="history-host"><option value="" data-i18n="全部设备">全部设备</option></select></label><button class="small-button" data-i18n="应用筛选">应用筛选</button>
+        <button class="small-button" data-i18n="应用筛选">应用筛选</button>
+        <div id="history-hosts" class="history-hosts" role="group" aria-label="设备" data-i18n-aria-label="设备"></div>
       </form>
       <p id="history-error" class="notice" role="status" hidden></p><p id="history-empty" class="history-empty" hidden data-i18n="尚无历史数据。收到连续有效上报后开始记录，升级前的数据无法补回。">尚无历史数据。收到连续有效上报后开始记录，升级前的数据无法补回。</p>
       <div id="history-content" hidden>

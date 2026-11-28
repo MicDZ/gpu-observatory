@@ -21,9 +21,16 @@ export function slurmRecoveryCommand(origin, sourceId) {
   return 'R="$HOME/.local/share/slurm-agents/' + dir + '"; [ -d "$R" ] || R="$HOME/.local/share/slurm-monitor"; sh "$R/pm2.sh" startOrRestart "$R/ecosystem.json" && sh "$R/pm2.sh" save';
 }
 
-export function managementRoutes({accounts, actor, json, reply, originOK, invalidate, snapshots, removeSnapshot, slurmSnapshots, removeSlurmSnapshot, now, origin}) {
+// A custom source is stale after three missed intervals (at least three minutes).
+export function customStatus(sample, time) {
+  if (!sample) return 'waiting';
+  if (time - sample.receivedAt > Math.max(180000, (sample.intervalSeconds || 60) * 3000)) return 'offline';
+  return sample.status === 'error' ? 'error' : sample.status === 'warning' ? 'warning' : 'online';
+}
+
+export function managementRoutes({accounts, actor, json, reply, originOK, invalidate, snapshots, removeSnapshot, slurmSnapshots, removeSlurmSnapshot, customSnapshots, removeCustomSnapshot, now, origin}) {
   return async function route(req,res,path) {
-    if (!/^\/api\/(me|devices|users|slurm-sources)(\/|$)/.test(path)) return false;
+    if (!/^\/api\/(me|devices|users|slurm-sources|job-tokens|custom-sources)(\/|$)/.test(path)) return false;
     const u=actor(req);if(!u){reply(res,401,{error:'Unauthorized'});return true;}
     if(req.method!=='GET'&&!originOK(req))throw fail(403,'Invalid origin');
     const uid=u.id;
@@ -44,6 +51,10 @@ export function managementRoutes({accounts, actor, json, reply, originOK, invali
         status,gpuCount:sample?.gpus?.length||0,network:sample?.network||null,
         recovery:(status==='offline'||status==='error')?recoveryCommand(origin,d.id):null};
     })});
+    if(path==='/api/job-tokens'&&req.method==='GET')return send(200,{tokens:accounts.jobTokens(uid)});
+    if(path==='/api/job-tokens'&&req.method==='POST'){const body=await read();return send(201,{token:accounts.addJobToken(uid,body.name)});}
+    const tokenMatch=/^\/api\/job-tokens\/([a-zA-Z0-9._-]+)$/.exec(path);
+    if(tokenMatch&&req.method==='DELETE'){accounts.deleteJobToken(uid,tokenMatch[1]);return send(200,{ok:true});}
     if(path==='/api/slurm-sources'&&req.method==='GET')return send(200,{serverTime:now(),sources:accounts.slurmSources(uid).map(s=>{
       const sample=slurmSnapshots?.get(s.id), interval=s.intervalSeconds||60;
       const status=!sample?'waiting':now()-sample.receivedAt>Math.max(180000,interval*3000)?'offline':sample.error?'error':'online';
@@ -68,6 +79,19 @@ export function managementRoutes({accounts, actor, json, reply, originOK, invali
       }
       if(!slurmMatch[2]&&req.method==='PATCH'){const body=await read();accounts.renameSlurm(uid,sourceId,body.name);return send(200,{ok:true});}
       if(!slurmMatch[2]&&req.method==='DELETE'){accounts.deleteSlurm(uid,sourceId);removeSlurmSnapshot?.(sourceId);return send(200,{ok:true});}
+    }
+    if(path==='/api/custom-sources'&&req.method==='GET')return send(200,{serverTime:now(),ingestUrl:origin+'/api/custom/ingest',sources:accounts.customSources(uid).map(s=>{
+      const sample=customSnapshots?.get(s.id);
+      return {id:s.id,name:s.name,prefix:s.prefix,createdAt:s.createdAt,receivedAt:sample?.receivedAt??null,
+        status:customStatus(sample,now()),title:sample?.title??null};
+    })});
+    if(path==='/api/custom-sources'&&req.method==='POST'){const body=await read();return send(201,{source:accounts.addCustom(uid,body.name),ingestUrl:origin+'/api/custom/ingest'});}
+    const customMatch=/^\/api\/custom-sources\/([a-zA-Z0-9._-]+)(\/token)?$/.exec(path);
+    if(customMatch){
+      const sourceId=customMatch[1];
+      if(customMatch[2]&&req.method==='POST'){await read();return send(201,{source:accounts.rotateCustom(uid,sourceId),ingestUrl:origin+'/api/custom/ingest'});}
+      if(!customMatch[2]&&req.method==='PATCH'){const body=await read();accounts.renameCustom(uid,sourceId,body.name);return send(200,{ok:true});}
+      if(!customMatch[2]&&req.method==='DELETE'){accounts.deleteCustom(uid,sourceId);removeCustomSnapshot?.(sourceId);return send(200,{ok:true});}
     }
     if(path==='/api/devices'&&req.method==='POST'){
       const body=await read(),d=accounts.addDevice(uid,body.name);
