@@ -77,7 +77,9 @@
     const top = make('div', 'quota-window-top');
     const left = make('div', 'quota-window-label');
     left.append(make('strong', '', w.label));
-    if (w.detail) left.append(make('span', 'muted quota-detail', w.detail));
+    // Short tags (e.g. model pool name) show inline; long sentences stay in tooltip so the row stays crisp.
+    if (w.detail && w.detail.length <= 28) left.append(make('span', 'muted quota-detail', w.detail));
+    else if (w.detail) row.title = w.detail;
     const right = make('div', 'quota-window-nums');
     right.append(make('strong', 'quota-pct ' + p.tone, `${fmtNum(p.used, 0)}%`));
     if (p.remainingSec !== null) {
@@ -211,7 +213,6 @@
       make('span', 'badge ' + s.status, statusLabels()[s.status])
     );
     if (s.plan) title.append(make('span', 'quota-plan', s.plan));
-    if (s.account && !compact) title.append(make('span', 'muted custom-subtitle', s.account));
 
     const actions = make('div', 'overview-card-actions');
     if (s.link) {
@@ -245,7 +246,15 @@
       return card;
     }
 
-    body.append(Time.bindAge(make('p', 'queue-note source-age'), s.receivedAt, { key: '最近上报 {age} · 每 {seconds} 秒', values: { seconds: s.intervalSeconds || 120 } }));
+    const ageRow = make('p', 'queue-note source-age');
+    Time.bindAge(ageRow, s.receivedAt, { key: '最近上报 {age} · 每 {seconds} 秒', values: { seconds: s.intervalSeconds || 120 } });
+    if (s.account && !compact) {
+      const metaRow = make('div', 'quota-subhead');
+      metaRow.append(make('span', 'muted custom-subtitle', s.account), ageRow);
+      body.append(metaRow);
+    } else {
+      body.append(ageRow);
+    }
     if (s.status === 'offline') body.append(make('p', 'notice', T('上报已超时，下方是最后一次快照。')));
     if (s.message) body.append(make('p', s.status === 'error' || s.status === 'warning' ? 'notice' : 'queue-notice', s.message));
 
