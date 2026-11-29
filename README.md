@@ -23,6 +23,7 @@ Administrators create user accounts and can view a limited device inventory (own
 ## What it does
 
 - **Customizable card-based overview:** multi-column waterfall/masonry card layout built for wide screens (auto / 2-column / 3-column / single-column list). Click **Customize overview** to pin and reorder **GPU hosts**, **Custom sources**, **Slurm queues** and **Training jobs** on the home page, toggle individual sources, and drag-and-drop host cards with live drop previews and smooth animations.
+- **AI subscription quotas (CodexBar-style):** track Antigravity, Codex, Claude, Cursor, Copilot and multi-account rate-limit windows in one place. Each quota bar shows used percentage with a vertical **green on-pace marker** (indicating where even consumption would be for the elapsed reset window), projected exhaustion time, reset countdowns, SQLite history curves (24h / 7d / 30d) and optional Overview cards.
 - **History & rankings:** private SQLite storage, daily utilization/VRAM trends, date/device filters, GPU usage and process-user occupancy rankings. [Storage and methodology](docs/HISTORY.md).
 - **GPU:** usage, VRAM, temperature, power, users and processes; search, idle-only filtering and expandable rows.
 - **CPU:** total/per-core usage, load averages and top readable processes by user and PID.

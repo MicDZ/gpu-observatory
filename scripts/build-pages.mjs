@@ -14,7 +14,7 @@ mkdirSync(join(out, 'icons'), { recursive: true });
 const staticFiles = [
   'style.css', 'pwa.css', 'history.css', 'management.css',
   'i18n.js', 'live-time.js', 'views.js', 'jobs.js', 'app.js',
-  'system.js', 'slurm.js', 'custom.js', 'overview.js', 'history.js', 'management.js',
+  'system.js', 'slurm.js', 'custom.js', 'quotas.js', 'overview.js', 'history.js', 'management.js',
   'icons/icon.svg', 'icons/app-192.png', 'icons/app-512.png', 'icons/apple-touch-icon.png',
 ];
 

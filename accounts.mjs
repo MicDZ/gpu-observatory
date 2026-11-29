@@ -25,11 +25,13 @@ export function createAccounts(config, file, now = Date.now) {
   if (!Array.isArray(state.sessions)) state.sessions = [];
   if (!Array.isArray(state.jobTokens)) state.jobTokens = [];
   if (!Array.isArray(state.customSources)) state.customSources = [];
+  if (!Array.isArray(state.quotaSources)) state.quotaSources = [];
   if (state.version !== 1 || !Array.isArray(state.users) || !Array.isArray(state.devices) || !Array.isArray(state.tickets) ||
       !Array.isArray(state.slurmSources) || !Array.isArray(state.sessions) ||
       state.jobTokens.some(t => !t.id || typeof t.ownerId !== 'string' || (t.scope!==undefined && !['jobs','read'].includes(t.scope)) || !/^[a-f0-9]{64}$/.test(t.tokenHash || '')) ||
       state.slurmSources.some(s => !s.id || !s.ownerId || typeof s.name !== 'string' || typeof s.collectorUser !== 'string') ||
       state.customSources.some(s => !s.id || typeof s.ownerId !== 'string' || typeof s.name !== 'string' || !/^[a-f0-9]{64}$/.test(s.tokenHash || '')) ||
+      state.quotaSources.some(s => !s.id || typeof s.ownerId !== 'string' || typeof s.name !== 'string' || !/^[a-f0-9]{64}$/.test(s.tokenHash || '')) ||
       state.sessions.some(s => !/^[a-f0-9]{64}$/.test(s.hash || '') || typeof s.userId !== 'string' ||
         !Number.isSafeInteger(s.createdAt) || !Number.isSafeInteger(s.expiresAt)) ||
       !state.users.some(u => u.role === 'admin' && !u.disabled) || state.users.some(u =>
@@ -79,6 +81,15 @@ export function createAccounts(config, file, now = Date.now) {
     return name.trim();
   };
   const customToken = () => { const token='gct_'+randomBytes(32).toString('base64url'); return {token,tokenHash:hash(token),prefix:token.slice(0,10)}; };
+  const ownQuota = (uid, sourceId) => {
+    requireUser(uid); const s = state.quotaSources.find(x => x.id === sourceId);
+    if (!s || s.ownerId !== uid) throw fail(404,'订阅源不存在'); return s;
+  };
+  const quotaName = name => {
+    if (typeof name!=='string' || !name.trim() || name.length>80 || /[\u0000-\u001f\u007f]/.test(name)) throw fail(400,'订阅名称需要为 1–80 个字符');
+    return name.trim();
+  };
+  const quotaToken = () => { const token='gqt_'+randomBytes(32).toString('base64url'); return {token,tokenHash:hash(token),prefix:token.slice(0,10)}; };
   const editDevice = (next, d) => {
     next.devices = next.devices.filter(x => x.id !== d.id); next.devices.push(d);
   };
@@ -114,6 +125,35 @@ export function createAccounts(config, file, now = Date.now) {
     deleteCustom(uid, sourceId) {
       const s=ownCustom(uid,sourceId),next=structuredClone(state);
       next.customSources=next.customSources.filter(x=>x.id!==s.id);persist(next);
+    },
+    quotaSource: sourceId => state.quotaSources.find(s => s.id === sourceId),
+    quotaSources: uid => state.quotaSources.filter(s => s.ownerId === uid),
+    quotaByToken(token) {
+      if (typeof token!=='string' || !token.startsWith('gqt_') || token.length>100) return null;
+      const h=Buffer.from(hash(token));
+      const s=state.quotaSources.find(s=>timingSafeEqual(Buffer.from(s.tokenHash),h));
+      return s&&user(s.ownerId)?s:null;
+    },
+    addQuota(uid, name) {
+      requireUser(uid); const clean=quotaName(name);
+      if (state.quotaSources.filter(s=>s.ownerId===uid).length>=50) throw fail(400,'订阅数量已达上限');
+      const {token,tokenHash,prefix}=quotaToken();
+      const entry={id:id('quota-'),name:clean,ownerId:uid,tokenHash,prefix,createdAt:now()};
+      const next=structuredClone(state);next.quotaSources.push(entry);persist(next);
+      return {id:entry.id,name:entry.name,prefix,createdAt:entry.createdAt,token};
+    },
+    renameQuota(uid, sourceId, name) {
+      const s=ownQuota(uid,sourceId),clean=quotaName(name),next=structuredClone(state);
+      next.quotaSources=next.quotaSources.map(x=>x.id===s.id?{...x,name:clean}:x);persist(next);
+    },
+    rotateQuota(uid, sourceId) {
+      const s=ownQuota(uid,sourceId),{token,tokenHash,prefix}=quotaToken(),next=structuredClone(state);
+      next.quotaSources=next.quotaSources.map(x=>x.id===s.id?{...x,tokenHash,prefix}:x);persist(next);
+      return {id:s.id,name:s.name,prefix,createdAt:s.createdAt,token};
+    },
+    deleteQuota(uid, sourceId) {
+      const s=ownQuota(uid,sourceId),next=structuredClone(state);
+      next.quotaSources=next.quotaSources.filter(x=>x.id!==s.id);persist(next);
     },
     byName: name => state.users.find(u => u.username === name),
     users: () => state.users.map(safeUser),

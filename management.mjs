@@ -1,6 +1,7 @@
 const shellQuote=value=>"'"+value.replaceAll("'","'\\''")+"'";
 import { createHash } from 'node:crypto';
 import { passwordFields, checkPassword, safeUser, fail } from './accounts.mjs';
+import { quotaStatus } from './quotas.mjs';
 
 // Mirrors deploy/install-agent.py: web-enrolled reporters live under a per-device directory.
 const installDir=id=>createHash('sha256').update((id||'').toString()).digest('hex').slice(0,16);
@@ -28,9 +29,9 @@ export function customStatus(sample, time) {
   return sample.status === 'error' ? 'error' : sample.status === 'warning' ? 'warning' : 'online';
 }
 
-export function managementRoutes({accounts, actor, json, reply, originOK, invalidate, snapshots, removeSnapshot, slurmSnapshots, removeSlurmSnapshot, customSnapshots, removeCustomSnapshot, now, origin}) {
+export function managementRoutes({accounts, actor, json, reply, originOK, invalidate, snapshots, removeSnapshot, slurmSnapshots, removeSlurmSnapshot, customSnapshots, removeCustomSnapshot, quotaSnapshots, removeQuotaSnapshot, now, origin}) {
   return async function route(req,res,path) {
-    if (!/^\/api\/(me|devices|users|slurm-sources|job-tokens|custom-sources)(\/|$)/.test(path)) return false;
+    if (!/^\/api\/(me|devices|users|slurm-sources|job-tokens|custom-sources|quota-sources)(\/|$)/.test(path)) return false;
     const u=actor(req);if(!u){reply(res,401,{error:'Unauthorized'});return true;}
     if(req.method!=='GET'&&!originOK(req))throw fail(403,'Invalid origin');
     const uid=u.id;
@@ -92,6 +93,19 @@ export function managementRoutes({accounts, actor, json, reply, originOK, invali
       if(customMatch[2]&&req.method==='POST'){await read();return send(201,{source:accounts.rotateCustom(uid,sourceId),ingestUrl:origin+'/api/custom/ingest'});}
       if(!customMatch[2]&&req.method==='PATCH'){const body=await read();accounts.renameCustom(uid,sourceId,body.name);return send(200,{ok:true});}
       if(!customMatch[2]&&req.method==='DELETE'){accounts.deleteCustom(uid,sourceId);removeCustomSnapshot?.(sourceId);return send(200,{ok:true});}
+    }
+    if(path==='/api/quota-sources'&&req.method==='GET')return send(200,{serverTime:now(),ingestUrl:origin+'/api/quotas/ingest',sources:accounts.quotaSources(uid).map(s=>{
+      const sample=quotaSnapshots?.get(s.id);
+      return {id:s.id,name:s.name,prefix:s.prefix,createdAt:s.createdAt,receivedAt:sample?.receivedAt??null,
+        status:quotaStatus(sample,now()),provider:sample?.provider??null,plan:sample?.plan??null};
+    })});
+    if(path==='/api/quota-sources'&&req.method==='POST'){const body=await read();return send(201,{source:accounts.addQuota(uid,body.name),ingestUrl:origin+'/api/quotas/ingest'});}
+    const quotaMatch=/^\/api\/quota-sources\/([a-zA-Z0-9._-]+)(\/token)?$/.exec(path);
+    if(quotaMatch){
+      const sourceId=quotaMatch[1];
+      if(quotaMatch[2]&&req.method==='POST'){await read();return send(201,{source:accounts.rotateQuota(uid,sourceId),ingestUrl:origin+'/api/quotas/ingest'});}
+      if(!quotaMatch[2]&&req.method==='PATCH'){const body=await read();accounts.renameQuota(uid,sourceId,body.name);return send(200,{ok:true});}
+      if(!quotaMatch[2]&&req.method==='DELETE'){accounts.deleteQuota(uid,sourceId);removeQuotaSnapshot?.(sourceId);return send(200,{ok:true});}
     }
     if(path==='/api/devices'&&req.method==='POST'){
       const body=await read(),d=accounts.addDevice(uid,body.name);

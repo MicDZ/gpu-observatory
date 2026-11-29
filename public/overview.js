@@ -10,14 +10,15 @@
     return n;
   };
 
-  const DEFAULT_SECTIONS = ['gpu', 'custom', 'slurm', 'jobs'];
+  const DEFAULT_SECTIONS = ['gpu', 'quotas', 'custom', 'slurm', 'jobs'];
   const LAYOUTS = ['auto', '2', '3', 'list'];
   const DEFAULT_CONFIG = () => ({
     layout: 'auto',
     sections: [...DEFAULT_SECTIONS],
-    show: { gpu: true, custom: true, slurm: true, jobs: true },
+    show: { gpu: true, quotas: true, custom: true, slurm: true, jobs: true },
     hiddenCustom: [],
     hiddenSlurm: [],
+    hiddenQuotas: [],
   });
 
   let username = '';
@@ -25,6 +26,7 @@
   let customizerOpen = false;
   let slurmData = window.monitorSlurmData || null;
   let customData = window.monitorCustomData || null;
+  let quotasData = window.monitorQuotasData || null;
   let jobsData = window.monitorJobsData || null;
   let hostSnapshot = window.monitorHostSnapshot || null;
 
@@ -44,6 +46,7 @@
     }
     if (Array.isArray(raw.hiddenCustom)) base.hiddenCustom = raw.hiddenCustom.map(String);
     if (Array.isArray(raw.hiddenSlurm)) base.hiddenSlurm = raw.hiddenSlurm.map(String);
+    if (Array.isArray(raw.hiddenQuotas)) base.hiddenQuotas = raw.hiddenQuotas.map(String);
     return base;
   }
 
@@ -305,6 +308,20 @@
     sec.replaceChildren(frag);
   }
 
+  function renderQuotasSection() {
+    const sec = $('overview-sec-quotas');
+    if (!sec) return;
+    const sources = (quotasData?.sources || []).filter(s => !config.hiddenQuotas.includes(String(s.id)));
+    if (!config.show.quotas || !sources.length || !window.QuotaUI) { sec.hidden = true; return; }
+    sec.hidden = false;
+    const frag = document.createDocumentFragment();
+    frag.append(sectionHead('订阅用量', sources.length, 'quotas'));
+    const grid = make('div', 'overview-card-grid');
+    for (const s of sources) grid.append(window.QuotaUI.renderCard(s, { compact: true, onOpenTab: () => jumpTo('quotas') }));
+    frag.append(grid);
+    sec.replaceChildren(frag);
+  }
+
   function renderCustomSection() {
     const sec = $('overview-sec-custom');
     const sources = (customData?.sources || []).filter(s => !config.hiddenCustom.includes(String(s.id)));
@@ -371,12 +388,14 @@
     const list = make('div', 'customizer-sections');
     const secLabels = {
       gpu: T('GPU 主机'),
+      quotas: T('订阅用量'),
       custom: T('自定义接口'),
       slurm: T('Slurm 队列'),
       jobs: T('训练任务'),
     };
     const secCounts = {
       gpu: hostSnapshot?.hosts?.length ?? 0,
+      quotas: quotasData?.sources?.length ?? 0,
       custom: customData?.sources?.length ?? 0,
       slurm: slurmData?.sources?.length ?? 0,
       jobs: (jobsData?.running?.length ?? 0) + (jobsData?.queued?.length ?? 0),
@@ -406,6 +425,26 @@
     });
     secBox.append(list);
     grid.append(secBox);
+
+    // Individual Quota sources toggles
+    if (quotasData?.sources?.length) {
+      const qBox = make('div', 'customizer-block');
+      qBox.append(make('span', 'customizer-label', T('订阅用量项')));
+      const pills = make('div', 'customizer-pills');
+      for (const s of quotasData.sources) {
+        const id = String(s.id);
+        const label = make('label', 'checkbox customizer-pill');
+        const cb = make('input'); cb.type = 'checkbox'; cb.checked = !config.hiddenQuotas.includes(id);
+        cb.addEventListener('change', () => {
+          config.hiddenQuotas = cb.checked ? config.hiddenQuotas.filter(x => x !== id) : [...new Set([...config.hiddenQuotas, id])];
+          saveConfig(); applyAll();
+        });
+        label.append(cb, make('span', '', s.name));
+        pills.append(label);
+      }
+      qBox.append(pills);
+      grid.append(qBox);
+    }
 
     // Individual Custom sources toggles
     if (customData?.sources?.length) {
@@ -460,6 +499,7 @@
     const gpuSec = $('overview-sec-gpu');
     if (gpuSec) gpuSec.hidden = !config.show.gpu;
 
+    renderQuotasSection();
     renderCustomSection();
     renderSlurmSection();
     renderJobsSection();
@@ -495,10 +535,11 @@
   });
   document.addEventListener('slurm-data', e => { slurmData = e.detail; applyAll(); });
   document.addEventListener('custom-data', e => { customData = e.detail; applyAll(); });
+  document.addEventListener('quotas-data', e => { quotasData = e.detail; applyAll(); });
   document.addEventListener('jobs-data', e => { jobsData = e.detail; applyAll(); });
   document.addEventListener('ui-language', applyAll);
   document.addEventListener('monitor-tick', () => {
-    if (window.monitorActiveView === 'gpu') { renderCustomSection(); renderSlurmSection(); }
+    if (window.monitorActiveView === 'gpu') { renderQuotasSection(); renderCustomSection(); renderSlurmSection(); }
   });
 
   loadConfig();

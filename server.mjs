@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeSlurm } from './slurm/schema.mjs';
 import { normalizeCustom } from './custom/schema.mjs';
+import { normalizeQuota, quotaStatus, QuotaStore } from './quotas.mjs';
 import { normalizeNetwork, normalizeSystem } from './system-schema.mjs';
 import { createAccounts, checkPassword, safeUser } from './accounts.mjs';
 import { managementRoutes, gpuModelNames, customStatus } from './management.mjs';
@@ -50,6 +51,7 @@ export function createMonitor(config, options = {}) {
   const now = options.now || Date.now;
   const history = config.history?.enabled===false ? null : new HistoryStore({file:config.history?.file || (config.stateFile ? join(dirname(config.stateFile),'history.sqlite') : ':memory:'),minuteRetentionDays:config.history?.minuteRetentionDays??30,dailyRetentionDays:config.history?.dailyRetentionDays??365,now});
   const jobs = config.jobs?.enabled===false ? null : new JobStore({file:config.jobs?.file || (config.stateFile ? join(dirname(config.stateFile),'jobs.sqlite') : ':memory:'),now});
+  const quotaStore = config.quotas?.enabled===false ? null : new QuotaStore({file:config.quotas?.file || (config.stateFile ? join(dirname(config.stateFile),'quotas.sqlite') : ':memory:'),now});
   const jobLimits = new Map();
   let historyErrorLoggedAt=-Infinity;
   function historyFailure(){if(history)history.lastError=true;if(now()-historyErrorLoggedAt>60000){console.error(JSON.stringify({event:'history_storage_error',message:'History unavailable; check private storage'}));historyErrorLoggedAt=now();}}
@@ -80,8 +82,10 @@ export function createMonitor(config, options = {}) {
   const snapshots = new Map(), recentReports = new Map();
   const customSnapshots = new Map();
   const customStateFile = config.customStateFile || (config.stateFile ? join(dirname(config.stateFile), 'custom-sources.json') : null);
+  const quotaSnapshots = new Map();
+  const quotaStateFile = config.quotaStateFile || (config.stateFile ? join(dirname(config.stateFile), 'quota-sources.json') : null);
   const stateFile = config.stateFile;
-  const assets = new Map(['/app.js', '/jobs.js', '/style.css', '/slurm.js', '/custom.js', '/overview.js', '/views.js', '/system.js', '/live-time.js',
+  const assets = new Map(['/app.js', '/jobs.js', '/style.css', '/slurm.js', '/custom.js', '/quotas.js', '/overview.js', '/views.js', '/system.js', '/live-time.js',
     '/history.js', '/history.css', '/management.js', '/management.css', '/pwa.js', '/pwa.css', '/i18n.js', '/sw.js', '/offline.html', '/manifest.webmanifest', '/manifest.en.webmanifest',
     '/icons/icon.svg', '/icons/app-192.png', '/icons/app-512.png', '/icons/app-maskable-512.png', '/icons/apple-touch-icon.png'
   ].map(path => [path, readFileSync(join(root, 'public', path))]));
@@ -93,6 +97,9 @@ export function createMonitor(config, options = {}) {
   }
   if (customStateFile && existsSync(customStateFile)) {
     for (const item of JSON.parse(readFileSync(customStateFile, 'utf8'))) if (accounts.customSource(item.id)) customSnapshots.set(item.id, item);
+  }
+  if (quotaStateFile && existsSync(quotaStateFile)) {
+    for (const item of JSON.parse(readFileSync(quotaStateFile, 'utf8'))) if (accounts.quotaSource(item.id)) quotaSnapshots.set(item.id, item);
   }
   if (config.slurmStateFile && existsSync(config.slurmStateFile)) {
     for (const item of JSON.parse(readFileSync(config.slurmStateFile, 'utf8'))) if (accounts.slurmSource(item.id)) slurmSnapshots.set(item.id, item);
@@ -163,6 +170,12 @@ export function createMonitor(config, options = {}) {
     writeFileSync(customStateFile + '.tmp', JSON.stringify([...customSnapshots.values()]), { mode: 0o600 });
     renameSync(customStateFile + '.tmp', customStateFile);
   }
+  function persistQuotas() {
+    if (!quotaStateFile) return;
+    mkdirSync(dirname(quotaStateFile), { recursive: true, mode: 0o700 });
+    writeFileSync(quotaStateFile + '.tmp', JSON.stringify([...quotaSnapshots.values()]), { mode: 0o600 });
+    renameSync(quotaStateFile + '.tmp', quotaStateFile);
+  }
   function persist() {
     if (!stateFile) return;
     mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
@@ -201,7 +214,8 @@ export function createMonitor(config, options = {}) {
   const manage = managementRoutes({accounts, actor, json, reply, originOK, invalidate, snapshots, slurmSnapshots, now, origin:config.publicOrigin,
     removeSnapshot:id=>{history?.removeHost(id);snapshots.delete(id);recentReports.delete(id);persist();},
     removeSlurmSnapshot:id=>{slurmSnapshots.delete(id);persistSlurm();},
-    customSnapshots, removeCustomSnapshot:id=>{customSnapshots.delete(id);persistCustom();}});
+    customSnapshots, removeCustomSnapshot:id=>{customSnapshots.delete(id);persistCustom();},
+    quotaSnapshots, removeQuotaSnapshot:id=>{quotaStore?.removeSource(id);quotaSnapshots.delete(id);persistQuotas();}});
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -371,6 +385,39 @@ export function createMonitor(config, options = {}) {
           return { ...(s || {}), id: source.id, name: source.name, status: customStatus(s, time), receivedAt: s?.receivedAt ?? null };
         }) });
       }
+      if (path === '/api/quotas/ingest' && req.method === 'POST') {
+        const auth = req.headers.authorization || '';
+        const source = auth.startsWith('Bearer ') ? accounts.quotaByToken(auth.slice(7).trim()) : null;
+        if (!source) return reply(res, 401, { error: 'Unauthorized' });
+        if (!rate(ingestLimits, 'quota:' + source.id, 12, 60000)) return reply(res, 429, { error: 'Too many reports' });
+        const body = await json(req, 512 * 1024);
+        let snapshot;
+        try { snapshot = normalizeQuota(body); } catch (error) { return reply(res, 400, { error: error.message || 'Invalid quota snapshot' }); }
+        const previous = quotaSnapshots.get(source.id);
+        if (snapshot.reportId && previous?.reportId === snapshot.reportId) return reply(res, 409, { error: 'Duplicate snapshot' });
+        const receivedAt = now();
+        quotaSnapshots.set(source.id, { ...snapshot, id: source.id, receivedAt });
+        persistQuotas();
+        try { quotaStore?.record(source.id, snapshot, receivedAt); } catch {}
+        return reply(res, 200, { ok: true });
+      }
+      if (path === '/api/quotas' && req.method === 'GET') {
+        const user = actor(req); if (!user) return reply(res, 401, { error: 'Unauthorized' });
+        const time = now();
+        return reply(res, 200, { serverTime: time, sources: accounts.quotaSources(user.id).map(source => {
+          const s = quotaSnapshots.get(source.id);
+          return { ...(s || {}), id: source.id, name: source.name, status: quotaStatus(s, time), receivedAt: s?.receivedAt ?? null };
+        }) });
+      }
+      if (path === '/api/quotas/history' && req.method === 'GET') {
+        const user = actor(req); if (!user) return reply(res, 401, { error: 'Unauthorized' });
+        const q = new URL(req.url, 'http://localhost').searchParams;
+        const sourceId = q.get('source') || '';
+        const source = accounts.quotaSource(sourceId);
+        if (!source || source.ownerId !== user.id) return reply(res, 404, { error: '订阅源不存在' });
+        const days = Math.max(1, Math.min(90, Number(q.get('days') || 7)));
+        return reply(res, 200, quotaStore ? quotaStore.history(source.id, days) : { sourceId: source.id, days, retentionDays: 90, windows: [] });
+      }
       if (path === '/api/slurm' && req.method === 'GET') {
         const user=actor(req); if (!user) return reply(res, 401, { error: 'Unauthorized' });
         const time = now();
@@ -477,7 +524,7 @@ export function createMonitor(config, options = {}) {
   server.requestTimeout = 10000;
   server.headersTimeout = 10000;
   server.keepAliveTimeout = 5000;
-  server.on('close', () => {clearInterval(cleanup);clearInterval(ledTimer);history?.close();jobs?.close();});
+  server.on('close', () => {clearInterval(cleanup);clearInterval(ledTimer);history?.close();jobs?.close();quotaStore?.close();});
   return server;
 }
 
@@ -486,6 +533,7 @@ if (process.env.GPU_MONITOR_CONFIG || process.argv[1] === fileURLToPath(import.m
   const config = JSON.parse(readFileSync(configPath, 'utf8'));
   config.accountsFile ||= join(config.stateFile ? dirname(config.stateFile) : dirname(configPath), 'accounts.json');
   config.jobs={...config.jobs,file:config.jobs?.file || join(config.stateFile ? dirname(config.stateFile) : dirname(configPath),'jobs.sqlite')};
+  config.quotas={...config.quotas,file:config.quotas?.file || join(config.stateFile ? dirname(config.stateFile) : dirname(configPath),'quotas.sqlite')};
   config.history={...config.history,file:config.history?.file || join(config.stateFile ? dirname(config.stateFile) : dirname(configPath),'history.sqlite')};
   const server = createMonitor(config);
   server.listen(config.port || 8787, '127.0.0.1', () => console.log(`GPU dashboard listening on 127.0.0.1:${config.port || 8787}`));

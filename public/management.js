@@ -3,7 +3,7 @@
   const $=id=>document.getElementById(id),T=(key,values)=>window.I18n.t(key,values);
   const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
   let inventory=[],inventoryLoaded=false,inventoryLoading=false;
-  let me,jobTokens=[],createdToken=null,customSources=[],customToken=null,devices=[],slurmSources=[],users=[],installation=null,action=null,loading=false;
+  let me,jobTokens=[],createdToken=null,customSources=[],customToken=null,quotaSources=[],devices=[],slurmSources=[],users=[],installation=null,action=null,loading=false;
   async function api(path,method='GET',body){
     const response=await fetch(path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store'});
     if(response.status===401){location.replace('/');throw Error('请重新登录');}
@@ -89,6 +89,7 @@
       devices=(await api('/api/devices')).devices;renderDevices();
       slurmSources=(await api('/api/slurm-sources')).sources;renderSlurm();
       customSources=(await api('/api/custom-sources')).sources;renderCustom();
+      quotaSources=(await api('/api/quota-sources')).sources;renderQuotas();
       jobTokens=(await api('/api/job-tokens')).tokens;renderTokens();
       if(me.role==='admin'){users=(await api('/api/users')).users;renderUsers();if(!inventoryLoaded)await loadInventory();}
     }catch(error){message(error);}finally{loading=false;}
@@ -116,6 +117,33 @@
     customToken=result.source.token;const url=result.ingestUrl;
     $('custom-token-title').textContent=result.source.name;
     $('custom-token-command').value=`URL: ${url}\nToken: ${customToken}\n\ncurl -fsS ${url} \\\n  -H 'Authorization: Bearer ${customToken}' -H 'Content-Type: application/json' \\\n  -d '{"version":1,"collectedAt":'$(date +%s)000',"metrics":[{"key":"hello","label":"Hello","value":42}]}'`;
+    $('copy-custom-command').textContent=T('复制示例');$('copy-custom-token').textContent=T('仅复制密钥');
+    $('custom-token-dialog').showModal();
+  }
+  function renderQuotas(){
+    const list=$('quota-list'); if(!list)return;
+    const root=document.createDocumentFragment();
+    if(!quotaSources.length)root.append(node('p','device-empty',T('还没有订阅用量源。')));
+    for(const s of quotaSources){
+      const card=node('article','device-card'),head=node('div','section-heading');
+      head.append(node('h2','',s.name),node('span','badge device-status '+s.status,T(customStatus[s.status]||'待接入')));
+      const meta=node('div','device-meta');
+      meta.append(node('code','',s.prefix+'…'));
+      if(s.provider)meta.append(node('span','',s.provider+(s.plan?' · '+s.plan:'')));
+      meta.append(node('span','',s.receivedAt?T('最近上报：{time}',{time:new Date(s.receivedAt).toLocaleString(window.I18n.locale())}):T('等待首次上报')));
+      const actions=node('div','device-actions');
+      actions.append(button('重新生成密钥',()=>openAction({title:'重新生成密钥',description:'旧密钥立即失效，推送脚本需要换成新密钥。',run:async()=>showQuotaToken(await api('/api/quota-sources/'+encodeURIComponent(s.id)+'/token','POST',{}))})),
+        button('重命名',()=>openAction({title:'重命名',label:'订阅名称',value:s.name,run:async value=>api('/api/quota-sources/'+encodeURIComponent(s.id),'PATCH',{name:value})})),
+        button('删除订阅',()=>openAction({title:'删除订阅',description:'删除后密钥失效，中心快照与历史曲线一并删除。采集脚本需要自行停止。',run:async()=>api('/api/quota-sources/'+encodeURIComponent(s.id),'DELETE')}),'small-button danger'));
+      card.append(head,meta,actions);root.append(card);
+    }
+    list.replaceChildren(root);
+  }
+  function showQuotaToken(result){
+    customToken=result.source.token;const url=result.ingestUrl;
+    $('custom-token-title').textContent=result.source.name;
+    const resets=Date.now()+3*3600000;
+    $('custom-token-command').value=`URL: ${url}\nToken: ${customToken}\n\ncurl -fsS ${url} \\\n  -H 'Authorization: Bearer ${customToken}' -H 'Content-Type: application/json' \\\n  -d '{"version":1,"collectedAt":'$(date +%s)000',"provider":"antigravity","plan":"Ultra","windows":[{"key":"session_5h","label":"5h 窗口","usedPercent":42,"windowSeconds":18000,"resetsAt":${resets}}]}'`;
     $('copy-custom-command').textContent=T('复制示例');$('copy-custom-token').textContent=T('仅复制密钥');
     $('custom-token-dialog').showModal();
   }
@@ -158,6 +186,7 @@
   $('copy-token-command').addEventListener('click',()=>copyFrom('copy-token-command',$('token-command').value));
   $('copy-token').addEventListener('click',()=>copyFrom('copy-token',createdToken||''));
   $('add-custom').addEventListener('click',()=>openAction({title:'创建接口',label:'接口名称',value:'',run:async value=>showCustomToken(await api('/api/custom-sources','POST',{name:value}))}));
+  $('add-quota')?.addEventListener('click',()=>openAction({title:'添加订阅',label:'订阅名称',value:'',run:async value=>showQuotaToken(await api('/api/quota-sources','POST',{name:value}))}));
   $('copy-custom-command').addEventListener('click',()=>copyFrom('copy-custom-command',$('custom-token-command').value));
   $('copy-custom-token').addEventListener('click',()=>copyFrom('copy-custom-token',customToken||''));
   $('custom-token-dialog').addEventListener('close',()=>{customToken=null;$('custom-token-command').value='';});
@@ -202,6 +231,6 @@
     catch{window.I18n.bind($('recovery-dialog').querySelector('.error'),'无法自动复制，请手动选择并复制恢复命令');field.focus();field.select();}
   });
   $('sign-out').addEventListener('click',async()=>{try{await api('/api/logout','POST',{});location.replace('/');}catch(error){message(error);}});
-  document.addEventListener('ui-language',()=>{renderDevices();renderSlurm();renderCustom();if(me?.role==='admin'){renderUsers();renderInventory();}if(installation)$('install-expiry').textContent=T('过期时间：{time}',{time:new Date(installation.expiresAt).toLocaleString(window.I18n.locale())});});
+  document.addEventListener('ui-language',()=>{renderDevices();renderSlurm();renderCustom();renderQuotas();if(me?.role==='admin'){renderUsers();renderInventory();}if(installation)$('install-expiry').textContent=T('过期时间：{time}',{time:new Date(installation.expiresAt).toLocaleString(window.I18n.locale())});});
   load();setInterval(load,15000);
 })();

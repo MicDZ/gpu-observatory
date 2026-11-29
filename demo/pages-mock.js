@@ -25,6 +25,12 @@
     { id: 'demo-cluster', name: 'Aurora Research · Demo cluster', collectorUser: 'demo', scope: 'visible', intervalSeconds: 60 },
     { id: 'demo-cluster-b', name: 'Borealis · Demo cluster B', collectorUser: 'demo', scope: 'mine', intervalSeconds: 60 },
   ];
+  let quotaList = [
+    { id: 'quota-ag-1', name: 'Antigravity · Main' },
+    { id: 'quota-ag-2', name: 'Antigravity · Alt' },
+    { id: 'quota-codex', name: 'Codex · Pro' },
+    { id: 'quota-claude', name: 'Claude · Max' },
+  ];
   let jobTokens = [
     { id: 'tok-1', name: 'lab-agent', prefix: 'gjt_demo01', scope: 'write', createdAt: startEpoch - 86400000 * 5, lastUsedAt: startEpoch - 60000 },
     { id: 'tok-2', name: 'Mac · DemoBook', prefix: 'gvt_demo02', scope: 'read', createdAt: startEpoch - 86400000 * 2, lastUsedAt: startEpoch - 12000 },
@@ -260,6 +266,79 @@
     };
   }
 
+  function buildQuotas(now = Date.now()) {
+    const h5 = 18000, d7 = 604800;
+    const presets = {
+      'quota-ag-1': {
+        provider: 'antigravity', plan: 'Ultra', account: 'main@example.test', status: 'ok', receivedAt: now - 15000, intervalSeconds: 120,
+        windows: [
+          { key: 'gemini_pro', label: '5h Session', detail: 'Gemini Pro', usedPercent: clamp(42 + jitter(1, 3), 5, 99), windowSeconds: h5, resetsAt: now + Math.round(h5 * 0.42 * 1000) },
+          { key: 'weekly', label: 'Weekly', usedPercent: 54, windowSeconds: d7, resetsAt: now + Math.round(d7 * 0.38 * 1000) },
+        ],
+        cost: { todayUsd: 4.8, monthUsd: 62.4, tokensToday: 2450000 },
+      },
+      'quota-ag-2': {
+        provider: 'antigravity', plan: 'Pro', account: 'work@example.test', status: 'ok', receivedAt: now - 22000, intervalSeconds: 120,
+        windows: [
+          { key: 'gemini_pro', label: '5h Session', detail: 'Gemini Pro', usedPercent: clamp(78 + jitter(2, 2), 10, 99), windowSeconds: h5, resetsAt: now + Math.round(h5 * 0.56 * 1000) },
+          { key: 'weekly', label: 'Weekly', usedPercent: 31, windowSeconds: d7, resetsAt: now + Math.round(d7 * 0.45 * 1000) },
+        ],
+        cost: { todayUsd: 2.1, monthUsd: 19.8, tokensToday: 980000 },
+      },
+      'quota-codex': {
+        provider: 'codex', plan: 'Pro', account: 'dev@example.test', status: 'ok', receivedAt: now - 18000, intervalSeconds: 120,
+        windows: [
+          { key: 'session_5h', label: '5h Window', usedPercent: clamp(61 + jitter(3, 2), 5, 99), windowSeconds: h5, resetsAt: now + Math.round(h5 * 0.36 * 1000) },
+          { key: 'weekly', label: 'Weekly', usedPercent: 48, windowSeconds: d7, resetsAt: now + Math.round(d7 * 0.52 * 1000) },
+        ],
+        credits: { used: 18.5, limit: 50, unit: 'USD' },
+      },
+      'quota-claude': {
+        provider: 'claude', plan: 'Max 20x', account: 'dev@example.test', status: 'ok', receivedAt: now - 10000, intervalSeconds: 120,
+        windows: [
+          { key: 'session_5h', label: '5h Session', usedPercent: clamp(86 + jitter(4, 2), 10, 99), windowSeconds: h5, resetsAt: now + Math.round(h5 * 0.48 * 1000) },
+          { key: 'weekly_all', label: 'Weekly (All)', usedPercent: 69, windowSeconds: d7, resetsAt: now + Math.round(d7 * 0.41 * 1000) },
+          { key: 'weekly_sonnet', label: 'Weekly (Sonnet)', usedPercent: 34, windowSeconds: d7, resetsAt: now + Math.round(d7 * 0.41 * 1000) },
+        ],
+        cost: { todayUsd: 7.9, monthUsd: 118.2, tokensToday: 4120000 },
+      },
+    };
+    return {
+      serverTime: now,
+      sources: quotaList.map(s => ({
+        id: s.id, name: s.name,
+        ...(presets[s.id] || { provider: 'custom', status: 'waiting', receivedAt: null, intervalSeconds: 120, windows: [] }),
+      })),
+    };
+  }
+
+  function buildQuotaHistory(sourceId, days = 7) {
+    const now = Date.now();
+    const n = 48;
+    const step = (days * 86400000) / (n - 1);
+    const makeSeries = (key, label, cycleSteps, bias) => {
+      const points = [];
+      let peak = 0, resets = 0;
+      for (let i = 0; i < n; i++) {
+        const ts = Math.round(now - (n - 1 - i) * step);
+        const phase = (i % cycleSteps) / cycleSteps;
+        const expected = Math.round(phase * 100);
+        const used = clamp(Math.round(expected * bias + Math.sin(i * 0.7) * 8), 2, 98);
+        if (used > peak) peak = used;
+        if (i > 0 && points[i - 1].usedPercent - used >= 15) resets++;
+        points.push({ ts, usedPercent: used, expectedPercent: expected, resetsAt: ts + 3600000 });
+      }
+      return { key, label, peakUsedPercent: peak, resets, points };
+    };
+    return {
+      sourceId, days, retentionDays: 90,
+      windows: [
+        makeSeries('session_5h', '5h Session', 10, sourceId === 'quota-claude' ? 1.15 : 0.85),
+        makeSeries('weekly', 'Weekly', 36, 0.92),
+      ],
+    };
+  }
+
   function buildHistory(params) {
     const today = new Date().toISOString().slice(0, 10);
     const daysCount = Math.min(365, Math.max(7, Number(params.get('days') || 30)));
@@ -326,6 +405,8 @@
     if (path === '/api/snapshot') return jsonResponse(buildSnapshot());
     if (path === '/api/slurm') return jsonResponse(buildSlurm());
     if (path === '/api/custom') return jsonResponse(buildCustom());
+    if (path === '/api/quotas') return jsonResponse(buildQuotas());
+    if (path === '/api/quotas/history') return jsonResponse(buildQuotaHistory(parsed.searchParams.get('source') || 'quota-ag-1', Number(parsed.searchParams.get('days') || 7)));
     if (path === '/api/history') return jsonResponse(buildHistory(parsed.searchParams));
     if (path === '/api/logout') return jsonResponse({ ok: true });
 
@@ -399,6 +480,22 @@
       if (method === 'DELETE') { customList = customList.filter(s => s.id !== id); return jsonResponse({ ok: true }); }
       if (method === 'PATCH') { const s = customList.find(x => x.id === id); if (s && body.name) s.name = String(body.name).slice(0, 80); return jsonResponse({ ok: true }); }
       return jsonResponse({ token: 'gct_demo_rotated_token_not_real_0000000000000', ingestUrl: 'https://demo.invalid/api/custom/ingest' });
+    }
+    if (path === '/api/quota-sources') {
+      if (method === 'POST') {
+        const name = String(body.name || 'Subscription').trim().slice(0, 80);
+        const id = 'quota-' + Date.now();
+        quotaList.push({ id, name });
+        return jsonResponse({ source: { id, name, token: 'gqt_demo_preview_token_not_real_0000000000000' }, ingestUrl: 'https://demo.invalid/api/quotas/ingest' }, 201);
+      }
+      const q = buildQuotas();
+      return jsonResponse({ sources: q.sources.map(s => ({ id: s.id, name: s.name, prefix: 'gqt_demo01', provider: s.provider, plan: s.plan, status: s.status === 'ok' ? 'online' : s.status, receivedAt: s.receivedAt })), ingestUrl: 'https://demo.invalid/api/quotas/ingest' });
+    }
+    if (path.startsWith('/api/quota-sources/')) {
+      const id = decodeURIComponent(path.split('/')[3]);
+      if (method === 'DELETE') { quotaList = quotaList.filter(s => s.id !== id); return jsonResponse({ ok: true }); }
+      if (method === 'PATCH') { const s = quotaList.find(x => x.id === id); if (s && body.name) s.name = String(body.name).slice(0, 80); return jsonResponse({ ok: true }); }
+      return jsonResponse({ source: { id, name: id, token: 'gqt_demo_rotated_token_not_real_0000000000000' }, ingestUrl: 'https://demo.invalid/api/quotas/ingest' });
     }
     if (path === '/api/slurm-sources') {
       if (method === 'POST') {
