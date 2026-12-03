@@ -21,22 +21,30 @@ class SystemTests(unittest.TestCase):
         self.assertIsNone(sampler.process_cpu_percent(10,20,0))
         self.assertIsNone(sampler.process_cpu_percent(10,float('inf'),5))
 
-    def test_disk_snapshot_keeps_local_filesystems_and_skips_network_mounts(self):
+    def test_disk_snapshot_classifies_nas_ssd_and_local_and_skips_pseudo_mounts(self):
         class FakePsutil:
             def disk_partitions(self, all=False):
                 return [
-                    SimpleNamespace(device='server:/data', mountpoint='/mnt/nfs', fstype='nfs', opts='rw'),
+                    SimpleNamespace(device='server:/data', mountpoint='/mnt/nas/lab', fstype='nfs4', opts='rw'),
                     SimpleNamespace(device='/dev/nvme0n1p2', mountpoint='/', fstype='ext4', opts='rw,relatime'),
                     SimpleNamespace(device='tmpfs', mountpoint='/tmp', fstype='tmpfs', opts='rw'),
-                    SimpleNamespace(device='/dev/sdb1', mountpoint='/data', fstype='xfs', opts='ro'),
+                    SimpleNamespace(device='/dev/sdb1', mountpoint='/mnt/ssd', fstype='xfs', opts='ro'),
                 ]
             def disk_usage(self, mountpoint):
-                return {'/': SimpleNamespace(total=1000, free=250), '/data': SimpleNamespace(total=4000, free=1000)}[mountpoint]
+                return {
+                    '/mnt/nas/lab': SimpleNamespace(total=10000, free=4000),
+                    '/': SimpleNamespace(total=1000, free=250),
+                    '/mnt/ssd': SimpleNamespace(total=4000, free=1000),
+                }[mountpoint]
         rows = sampler.disk_snapshot(FakePsutil())
-        self.assertEqual([row['mountpoint'] for row in rows], ['/', '/data'])
-        self.assertEqual(rows[0]['used'], 750)
-        self.assertEqual(rows[0]['percent'], 75.0)
+        self.assertEqual([row['mountpoint'] for row in rows], ['/mnt/nas/lab', '/mnt/ssd', '/'])
+        self.assertEqual(rows[0]['kind'], 'nas')
+        self.assertTrue(rows[0]['shared'])
+        self.assertEqual(rows[1]['kind'], 'ssd')
         self.assertTrue(rows[1]['readonly'])
+        self.assertEqual(rows[2]['kind'], 'local')
+        self.assertEqual(rows[2]['used'], 750)
+        self.assertEqual(rows[2]['percent'], 75.0)
 
     def test_du_bytes_parses_partial_permission_output_and_timeout(self):
         completed=SimpleNamespace(returncode=1,stdout='123\t/path\n',stderr='Permission denied')

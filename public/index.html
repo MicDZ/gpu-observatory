@@ -50,9 +50,10 @@
     </section>
     <section id="disk-panel" aria-label="硬盘使用情况" data-i18n-aria-label="硬盘使用情况" hidden>
       <div class="resource-summary" id="disk-summary"></div>
+      <div id="disk-analytics" class="disk-analytics" hidden></div>
       <div class="resource-toolbar"><input id="disk-search" type="search" aria-label="搜索硬盘主机、挂载点或设备" data-i18n-aria-label="搜索硬盘主机、挂载点或设备" placeholder="主机 / 挂载点 / 设备" data-i18n-placeholder="主机 / 挂载点 / 设备"></div>
       <div id="disk-hosts" class="resource-hosts"><p class="empty"><span data-i18n="等待主机数据…">等待主机数据…</span></p></div>
-      <footer class="page-foot"><span><span data-i18n="仅统计本地物理文件系统；网络挂载和临时文件系统不纳入容量汇总。">仅统计本地物理文件系统；网络挂载和临时文件系统不纳入容量汇总。</span></span></footer>
+      <footer class="page-foot"><span><span data-i18n="公共 NAS 按底层设备去重统计；占用百分比基于所选实际硬件的总容量计算。">公共 NAS 按底层设备去重统计；占用百分比基于所选实际硬件的总容量计算。</span></span></footer>
     </section>
     <section id="slurm-panel" aria-label="Slurm 队列" data-i18n-aria-label="Slurm 队列" hidden>
       <div id="slurm-fetch-error" class="notice" role="status" hidden></div>

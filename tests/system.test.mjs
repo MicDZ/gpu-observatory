@@ -8,7 +8,13 @@ const system=()=>({collectedAt:Date.now(),sampleSeconds:5,cpu:{model:'Test CPU',
 
 test('system schema handles TB-scale memory, recomputes pressure and removes sensitive extras',()=>{
   const s=normalizeSystem(system());assert.equal(s.memory.used,256*1024**3);assert.equal(s.memory.percent,25);
-  assert.equal(s.memory.swapPercent,0);assert.equal(s.disks[0].mountpoint,'/');assert.equal(s.disks[0].percent,50);assert.equal(s.disks[1].readonly,true);assert.equal(s.diskUsers[0].username,'alice');assert.equal(s.diskUsers[0].bytes,3*1024**4);assert.equal(s.diskUsers[1].partial,true);assert.equal(s.topCpuProcesses[0].cpuPercent,220);
+  assert.equal(s.memory.swapPercent,0);assert.equal(s.disks[0].mountpoint,'/');assert.equal(s.disks[0].kind,'local');assert.equal(s.disks[0].shared,false);assert.equal(s.disks[0].percent,50);assert.equal(s.disks[1].kind,'ssd');assert.equal(s.disks[1].readonly,true);assert.equal(s.diskUsers[0].username,'alice');assert.equal(s.diskUsers[0].bytes,3*1024**4);assert.equal(s.diskUsers[1].partial,true);assert.equal(s.topCpuProcesses[0].cpuPercent,220);
+  const withNas=system();withNas.disks.push({device:'nas:/lab',mountpoint:'/mnt/nas/lab',fstype:'nfs4',total:40*1024**4,free:16*1024**4});
+  withNas.diskUserVolumes=[{mountpoint:'/mnt/nas/lab',device:'nas:/lab',kind:'nas',shared:true,total:40*1024**4,used:24*1024**4,users:[{username:'alice',bytes:10*1024**4,paths:2}]}];
+  const sn=normalizeSystem(withNas);
+  assert.equal(sn.disks.find(d=>d.mountpoint==='/mnt/nas/lab').kind,'nas');
+  assert.equal(sn.disks.find(d=>d.mountpoint==='/mnt/nas/lab').shared,true);
+  assert.equal(sn.diskUserVolumes[0].users[0].username,'alice');
   assert.ok(!JSON.stringify(s).includes('must-not-leak'));
   const invalid=system();invalid.cpu.perCore=[0];assert.throws(()=>normalizeSystem(invalid));
   const invalidMemory=system();invalidMemory.memory.available=2*1024**4;assert.throws(()=>normalizeSystem(invalidMemory));

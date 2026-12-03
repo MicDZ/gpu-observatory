@@ -41,13 +41,32 @@ DISK_LOCAL_FSTYPES = frozenset({
     'btrfs', 'ext2', 'ext3', 'ext4', 'exfat', 'f2fs', 'jfs', 'ntfs', 'ntfs3',
     'reiserfs', 'ufs', 'vfat', 'xfs', 'zfs',
 })
+DISK_SKIP_MOUNT_PREFIXES = ('/boot', '/snap/', '/run/', '/sys/', '/proc/', '/dev/')
+
+
+def classify_disk(device, mountpoint, fstype):
+    """Classify a mount into ('nas' | 'ssd' | 'local', shared: bool)."""
+    fs = (fstype or '').lower()
+    mp = (mountpoint or '').rstrip('/') or '/'
+    dev = (device or '').lower()
+    if fs in DISK_NETWORK_FSTYPES or mp == '/mnt/nas' or mp.startswith('/mnt/nas/') or ':/' in dev or dev.startswith('//'):
+        return 'nas', True
+    lower_mp = mp.lower()
+    if (lower_mp.startswith('/mnt/ssd') or lower_mp.startswith('/mnt/nvme') or
+            lower_mp.startswith('/mnt/data') or lower_mp == '/data' or lower_mp.startswith('/data/') or
+            lower_mp.startswith('/ssd')):
+        return 'ssd', False
+    if mp != '/' and mp != '/home' and not any(mp.startswith(p) for p in DISK_SKIP_MOUNT_PREFIXES):
+        if 'nvme' in dev:
+            return 'ssd', False
+    return 'local', False
 
 
 def disk_snapshot(psutil):
-    """Read local filesystem capacity without touching network or pseudo mounts."""
+    """Read local and shared NAS filesystem capacity without touching pseudo mounts."""
     rows, seen = [], set()
     try:
-        partitions = psutil.disk_partitions(all=False)
+        partitions = psutil.disk_partitions(all=True)
     except (OSError, AttributeError):
         return rows
     for part in partitions:
@@ -55,9 +74,12 @@ def disk_snapshot(psutil):
             break
         fstype = (part.fstype or '').lower()
         device, mountpoint = part.device or '', part.mountpoint or ''
-        if not device or not mountpoint or fstype in DISK_SKIP_FSTYPES or fstype in DISK_NETWORK_FSTYPES:
+        if not device or not mountpoint or fstype in DISK_SKIP_FSTYPES:
             continue
-        if not (device.startswith('/dev/') or fstype in DISK_LOCAL_FSTYPES):
+        if any(mountpoint.startswith(p) for p in ('/snap/', '/run/user/', '/proc/', '/sys/')):
+            continue
+        is_network = fstype in DISK_NETWORK_FSTYPES
+        if not (is_network or device.startswith('/dev/') or fstype in DISK_LOCAL_FSTYPES):
             continue
         key = (device, mountpoint)
         if key in seen:
@@ -71,14 +93,17 @@ def disk_snapshot(psutil):
             continue
         free = min(total, free)
         used = max(0, total - free)
+        kind, shared = classify_disk(device, mountpoint, fstype)
         seen.add(key)
         rows.append({
             'device': device, 'mountpoint': mountpoint, 'fstype': fstype,
+            'kind': kind, 'shared': shared,
             'total': total, 'used': used, 'free': free,
             'percent': round(used / total * 100, 1),
             'readonly': 'ro' in (part.opts or '').split(','),
         })
-    rows.sort(key=lambda row: (row['mountpoint'] != '/', row['mountpoint']))
+    order = {'nas': 0, 'ssd': 1, 'local': 2}
+    rows.sort(key=lambda row: (order.get(row['kind'], 2), row['mountpoint'] != '/', row['mountpoint']))
     return rows
 
 
@@ -124,10 +149,26 @@ def network_snapshot(psutil, max_interfaces=32, max_addresses=16):
     return rows[:max_interfaces]
 
 
-DEFAULT_DISK_USAGE_ROOTS = ('/mnt/ssd', '/mnt/data_*', '/mnt/nas/*')
+DEFAULT_DISK_USAGE_ROOTS = ('/home', '/mnt/ssd', '/mnt/data_*', '/mnt/nas', '/mnt/nas/*')
 DEFAULT_DISK_USAGE_INTERVAL = 21600
 DEFAULT_DISK_USAGE_TIMEOUT = 300
 DEFAULT_DISK_USAGE_BUDGET = 1800
+
+
+def match_disk_for_path(path, disks):
+    """Find the mounted disk containing path using longest mountpoint prefix."""
+    real = os.path.realpath(path)
+    best = None
+    best_len = -1
+    for d in disks or ():
+        mp = os.path.realpath(d.get('mountpoint') or '')
+        if not mp:
+            continue
+        if real == mp or real.startswith(mp.rstrip('/') + '/') or mp == '/':
+            if len(mp) > best_len:
+                best = d
+                best_len = len(mp)
+    return best
 
 
 def expand_disk_roots(patterns):
@@ -140,7 +181,17 @@ def expand_disk_roots(patterns):
             real = os.path.realpath(path)
             if real not in roots:
                 roots.append(real)
-    return roots
+    # If both /mnt/nas and /mnt/nas/share1 appear and share1 is a separate mount, keep share1 and drop parent.
+    filtered = []
+    for root in roots:
+        has_child_mount = any(
+            other != root and other.startswith(root.rstrip('/') + '/')
+            and os.path.ismount(other)
+            for other in roots
+        )
+        if not has_child_mount:
+            filtered.append(root)
+    return filtered
 
 
 def owner_name(path):
@@ -169,28 +220,56 @@ def du_bytes(path, timeout):
 
 
 def scan_disk_users(patterns, timeout=DEFAULT_DISK_USAGE_TIMEOUT, budget=DEFAULT_DISK_USAGE_BUDGET,
-                    max_users=500, du_runner=None, progress=None):
-    """Best-effort per-owner usage for readable shared-data directories."""
+                    max_users=500, du_runner=None, progress=None, disks=None):
+    """Best-effort per-owner usage grouped both overall and per actual hardware volume."""
     du_runner = du_runner or du_bytes
     started = time.monotonic()
     roots = expand_disk_roots(patterns)
     usage, partial, errors = {}, False, 0
+    volumes = {}
+
+    def build_volumes():
+        out = []
+        for vol in volumes.values():
+            users_list = sorted(vol['usage'].values(), key=lambda item: (-item['bytes'], item['username']))[:max_users]
+            out.append({
+                'mountpoint': vol['mountpoint'], 'device': vol['device'], 'kind': vol['kind'],
+                'shared': vol['shared'], 'root': vol['root'], 'total': vol['total'], 'used': vol['used'],
+                'partial': vol['partial'], 'users': users_list,
+            })
+        out.sort(key=lambda v: (v['mountpoint'], v['root']))
+        return out
+
     def publish():
         if progress:
-            progress(sorted(usage.values(), key=lambda item: (-item['bytes'], item['username']))[:max_users], partial)
+            progress(sorted(usage.values(), key=lambda item: (-item['bytes'], item['username']))[:max_users], partial, build_volumes())
+
     for root in roots:
         if time.monotonic() - started >= budget:
             partial = True
             break
+        matched = match_disk_for_path(root, disks)
+        vol_mp = matched['mountpoint'] if matched else root
+        vol_dev = matched['device'] if matched else root
+        vol_kind = matched.get('kind') if matched else classify_disk(vol_dev, vol_mp, '')[0]
+        vol_shared = bool(matched.get('shared')) if matched else (vol_kind == 'nas')
+        vol_key = (vol_dev, vol_mp)
+        vol = volumes.setdefault(vol_key, {
+            'mountpoint': vol_mp, 'device': vol_dev, 'kind': vol_kind, 'shared': vol_shared,
+            'root': root, 'total': matched['total'] if matched else None, 'used': matched['used'] if matched else None,
+            'partial': False, 'usage': {},
+        })
         try:
             entries = list(os.scandir(root))
         except OSError:
             errors += 1
             partial = True
+            vol['partial'] = True
             continue
         for entry in entries:
             if time.monotonic() - started >= budget:
                 partial = True
+                vol['partial'] = True
                 break
             if entry.name == 'lost+found' or entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                 continue
@@ -198,20 +277,29 @@ def scan_disk_users(patterns, timeout=DEFAULT_DISK_USAGE_TIMEOUT, budget=DEFAULT
             if not username:
                 errors += 1
                 partial = True
+                vol['partial'] = True
                 continue
             size, item_partial, _ = du_runner(entry.path, timeout)
             if size is None:
                 errors += 1
                 partial = True
+                vol['partial'] = True
                 continue
             record = usage.setdefault(username, {'username': username, 'bytes': 0, 'paths': 0, 'partial': False})
             record['bytes'] += size
             record['paths'] += 1
             record['partial'] = record['partial'] or item_partial
+
+            vrec = vol['usage'].setdefault(username, {'username': username, 'bytes': 0, 'paths': 0, 'partial': False})
+            vrec['bytes'] += size
+            vrec['paths'] += 1
+            vrec['partial'] = vrec['partial'] or item_partial
+            vol['partial'] = vol['partial'] or item_partial
             partial = partial or item_partial
             publish()
     users = sorted(usage.values(), key=lambda item: (-item['bytes'], item['username']))[:max_users]
-    return {'users': users, 'partial': partial, 'roots_configured': list(patterns or ()), 'roots_scanned': len(roots), 'errors': errors}
+    return {'users': users, 'volumes': build_volumes(), 'partial': partial,
+            'roots_configured': list(patterns or ()), 'roots_scanned': len(roots), 'errors': errors}
 
 
 class DiskUsageSampler:
@@ -224,7 +312,7 @@ class DiskUsageSampler:
         self.budget_seconds = max(1, int(budget_seconds))
         self.max_users = max(1, int(max_users))
         self._lock = threading.Lock()
-        self._state = {'diskUsers': [], 'diskUsersAt': None, 'diskUsersPartial': False,
+        self._state = {'diskUsers': [], 'diskUserVolumes': [], 'diskUsersAt': None, 'diskUsersPartial': False,
                        'diskUsersScanning': False, 'diskUsersError': None,
                        'diskUsersRoots': list(self.patterns), 'diskUsersDurationMs': None}
         self._thread = threading.Thread(target=self._run, name='disk-user-sampler', daemon=True)
@@ -236,6 +324,10 @@ class DiskUsageSampler:
         with self._lock:
             state = dict(self._state)
             state['diskUsers'] = [dict(item) for item in self._state['diskUsers']]
+            state['diskUserVolumes'] = [
+                {**vol, 'users': [dict(u) for u in vol.get('users', [])]}
+                for vol in self._state['diskUserVolumes']
+            ]
             state['diskUsersRoots'] = list(self._state['diskUsersRoots'])
             return state
 
@@ -249,16 +341,30 @@ class DiskUsageSampler:
             self._state.update(diskUsersScanning=True, diskUsersError=None)
         started = time.monotonic()
         try:
-            def progress(users, partial):
+            disks = []
+            try:
+                import psutil
+                disks = disk_snapshot(psutil)
+            except Exception:
+                pass
+
+            def progress(users, partial, volumes):
                 with self._lock:
-                    self._state.update(diskUsers=[dict(item) for item in users], diskUsersPartial=partial, diskUsersScanning=True)
-            result = scan_disk_users(self.patterns, self.timeout_seconds, self.budget_seconds, self.max_users, progress=progress)
-            update = {'diskUsers': result['users'], 'diskUsersAt': int(time.time()*1000),
+                    self._state.update(
+                        diskUsers=[dict(item) for item in users],
+                        diskUserVolumes=[{**v, 'users': [dict(u) for u in v['users']]} for v in volumes],
+                        diskUsersPartial=partial, diskUsersScanning=True,
+                    )
+            result = scan_disk_users(self.patterns, self.timeout_seconds, self.budget_seconds,
+                                     self.max_users, progress=progress, disks=disks)
+            update = {'diskUsers': result['users'], 'diskUserVolumes': result['volumes'],
+                      'diskUsersAt': int(time.time()*1000),
                       'diskUsersPartial': result['partial'], 'diskUsersScanning': False,
-                      'diskUsersError': None if result['roots_scanned'] else 'No configured shared-data roots found', 'diskUsersRoots': result['roots_configured'],
+                      'diskUsersError': None if result['roots_scanned'] else 'No configured shared-data roots found',
+                      'diskUsersRoots': result['roots_configured'],
                       'diskUsersDurationMs': round((time.monotonic()-started)*1000)}
         except Exception as error:
-            update = {'diskUsers': [], 'diskUsersAt': int(time.time()*1000),
+            update = {'diskUsers': [], 'diskUserVolumes': [], 'diskUsersAt': int(time.time()*1000),
                       'diskUsersPartial': True, 'diskUsersScanning': False,
                       'diskUsersError': 'Disk usage scan failed (' + type(error).__name__ + ')',
                       'diskUsersRoots': list(self.patterns),

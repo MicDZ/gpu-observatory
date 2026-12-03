@@ -4,6 +4,15 @@ const text = (v, max = 200) => typeof v === 'string' ? v.replace(/[\u0000-\u001f
 const count = (v, max = 1e7) => Number.isInteger(v) ? value(v,max) : null;
 const storage = (v, max = 1e18) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : null;
 
+const DISK_KINDS = new Set(['nas', 'ssd', 'local']);
+const NETWORK_FS = new Set(['9p', 'afs', 'ceph', 'cifs', 'fuse.sshfs', 'glusterfs', 'gpfs', 'lustre', 'nfs', 'nfs4', 'smb3', 'sshfs']);
+function inferDiskKind(device, mountpoint, fstype) {
+  const fs = (fstype || '').toLowerCase(), mp = (mountpoint || '').toLowerCase(), dev = (device || '').toLowerCase();
+  if (NETWORK_FS.has(fs) || mp === '/mnt/nas' || mp.startsWith('/mnt/nas/') || dev.includes(':/') || dev.startsWith('//')) return { kind: 'nas', shared: true };
+  if (mp.startsWith('/mnt/ssd') || mp.startsWith('/mnt/nvme') || mp.startsWith('/mnt/data') || mp === '/data' || mp.startsWith('/data/') || mp.startsWith('/ssd')) return { kind: 'ssd', shared: false };
+  return { kind: 'local', shared: false };
+}
+
 export function normalizeSystem(s) {
   if (s == null) return null; // Backward compatible during rolling upgrades.
   if (typeof s !== 'object' || Array.isArray(s)) throw new Error('Invalid system data');
@@ -34,20 +43,39 @@ export function normalizeSystem(s) {
     if (!total || free === null) throw new Error('Invalid disk capacity');
     seenMounts.add(d.mountpoint);
     const used = Math.max(0, total - free);
+    const inferred = inferDiskKind(d.device, d.mountpoint, d.fstype);
+    const kind = DISK_KINDS.has(d.kind) ? d.kind : inferred.kind;
+    const shared = typeof d.shared === 'boolean' ? d.shared : (kind === 'nas' || inferred.shared);
     return { device:text(d.device,256), mountpoint:text(d.mountpoint,512), fstype:text(d.fstype,64),
-      total, free, used, percent:Math.round(used / total * 1000) / 10, readonly:d.readonly === true };
+      kind, shared, total, free, used, percent:Math.round(used / total * 1000) / 10, readonly:d.readonly === true };
   }).sort((a,b)=>a.mountpoint.localeCompare(b.mountpoint));
   if (s.diskError != null && typeof s.diskError !== 'string') throw new Error('Invalid disk error');
-  const diskUserList = s.diskUsers == null ? [] : s.diskUsers;
-  if (!Array.isArray(diskUserList) || diskUserList.length > 500) throw new Error('Invalid disk users');
-  const seenDiskUsers = new Set();
-  const diskUsers = diskUserList.map(u => {
-    if (!u || typeof u.username !== 'string' || !u.username || u.username.length > 128 || seenDiskUsers.has(u.username)) throw new Error('Invalid disk user');
-    const bytes = storage(u.bytes);
-    if (bytes === null) throw new Error('Invalid disk user bytes');
-    seenDiskUsers.add(u.username);
-    return {username:text(u.username,128), bytes, paths:count(u.paths,1e6) ?? 0, partial:u.partial === true};
-  }).sort((a,b)=>b.bytes-a.bytes);
+  const normalizeUsersList = list => {
+    if (!Array.isArray(list) || list.length > 500) throw new Error('Invalid disk users');
+    const seen = new Set();
+    return list.map(u => {
+      if (!u || typeof u.username !== 'string' || !u.username || u.username.length > 128 || seen.has(u.username)) throw new Error('Invalid disk user');
+      const bytes = storage(u.bytes);
+      if (bytes === null) throw new Error('Invalid disk user bytes');
+      seen.add(u.username);
+      return {username:text(u.username,128), bytes, paths:count(u.paths,1e6) ?? 0, partial:u.partial === true};
+    }).sort((a,b)=>b.bytes-a.bytes);
+  };
+  const diskUsers = normalizeUsersList(s.diskUsers == null ? [] : s.diskUsers);
+  const rawVolumes = s.diskUserVolumes == null ? [] : s.diskUserVolumes;
+  if (!Array.isArray(rawVolumes) || rawVolumes.length > 64) throw new Error('Invalid disk user volumes');
+  const diskUserVolumes = rawVolumes.map(v => {
+    if (!v || typeof v !== 'object' || typeof v.mountpoint !== 'string' || !v.mountpoint) throw new Error('Invalid disk user volume');
+    const dev = text(v.device, 256) || text(v.mountpoint, 512);
+    const mp = text(v.mountpoint, 512);
+    const inferred = inferDiskKind(dev, mp, '');
+    const kind = DISK_KINDS.has(v.kind) ? v.kind : inferred.kind;
+    const shared = typeof v.shared === 'boolean' ? v.shared : (kind === 'nas' || inferred.shared);
+    const total = v.total == null ? null : storage(v.total);
+    const used = v.used == null ? null : storage(v.used, total ?? 1e18);
+    return { mountpoint: mp, device: dev, kind, shared, root: text(v.root, 512) || mp,
+      total, used, partial: v.partial === true, users: normalizeUsersList(v.users == null ? [] : v.users) };
+  });
   if (s.diskUsersAt != null && (!Number.isSafeInteger(s.diskUsersAt) || s.diskUsersAt <= 0)) throw new Error('Invalid disk users timestamp');
   if (s.diskUsersPartial != null && typeof s.diskUsersPartial !== 'boolean') throw new Error('Invalid disk users partial flag');
   if (s.diskUsersScanning != null && typeof s.diskUsersScanning !== 'boolean') throw new Error('Invalid disk users scanning flag');
@@ -63,7 +91,7 @@ export function normalizeSystem(s) {
     });
   };
   return {collectedAt:s.collectedAt,sampleSeconds:value(s.sampleSeconds,86400),cpu,memory,disks,diskError:text(s.diskError),
-    diskUsers,diskUsersAt:s.diskUsersAt??null,diskUsersPartial:s.diskUsersPartial===true,diskUsersScanning:s.diskUsersScanning===true,
+    diskUsers,diskUserVolumes,diskUsersAt:s.diskUsersAt??null,diskUsersPartial:s.diskUsersPartial===true,diskUsersScanning:s.diskUsersScanning===true,
     diskUsersError:text(s.diskUsersError),diskUsersRoots,
     processCount:count(s.processCount),restrictedProcesses:count(s.restrictedProcesses),
     topCpuProcesses:processes(s.topCpuProcesses),topMemoryProcesses:processes(s.topMemoryProcesses),error:null};
